@@ -55,9 +55,17 @@
           </div>
         </div>
 
-        <!-- Card: Script & Mode -->
+        <!-- Card: Target, Script & Mode -->
         <div class="config-card">
           <div class="config-block">
+            <div class="config-label">练习内容</div>
+            <div class="segmented seg-2" data-setting="kind" role="radiogroup" aria-label="练习内容">
+              <button type="button" class="seg-btn" data-value="kana">单假名</button>
+              <button type="button" class="seg-btn" data-value="phrase">词句</button>
+            </div>
+          </div>
+
+          <div class="config-block" id="block-kana-script">
             <div class="config-label">假名类型</div>
             <div class="segmented" data-setting="script" role="radiogroup" aria-label="假名类型">
               <button type="button" class="seg-btn" data-value="hira">平假名 <span class="seg-kana">あ</span></button>
@@ -66,7 +74,7 @@
             </div>
           </div>
 
-          <div class="config-block">
+          <div class="config-block" id="block-kana-mode">
             <div class="config-label">训练方式</div>
             <div class="mode-grid" data-setting="mode" role="radiogroup" aria-label="训练方式">
               <button type="button" class="mode-card" data-value="visual">
@@ -86,10 +94,31 @@
               </button>
             </div>
           </div>
+
+          <div class="config-block" id="block-phrase-mode" hidden>
+            <div class="config-label">词句训练方式</div>
+            <div class="mode-grid" data-setting="phraseMode" role="radiogroup" aria-label="词句训练方式">
+              <button type="button" class="mode-card" data-value="p_romaji">
+                <span class="mode-icon">音</span>
+                <span class="mode-title">看词选音</span>
+                <span class="mode-desc">词句 → 罗马音</span>
+              </button>
+              <button type="button" class="mode-card" data-value="p_meaning">
+                <span class="mode-icon">义</span>
+                <span class="mode-title">看词选义</span>
+                <span class="mode-desc">词句 → 中文</span>
+              </button>
+              <button type="button" class="mode-card" data-value="p_listen">
+                <span class="mode-icon">听</span>
+                <span class="mode-title">听音选词</span>
+                <span class="mode-desc">朗读 → 词句</span>
+              </button>
+            </div>
+          </div>
         </div>
 
-        <!-- Card: Scope -->
-        <div class="config-card">
+        <!-- Card: Scope (Kana) -->
+        <div class="config-card" id="card-kana-scope">
           <div class="config-block">
             <div class="config-label-row">
               <span class="config-label">练习范围</span>
@@ -116,6 +145,23 @@
                 <button type="button" id="btn-rows-none" class="mini-link">清空</button>
               </div>
               <div id="row-chips" class="row-chips"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card: Scope (Phrases) -->
+        <div class="config-card" id="card-phrase-scope" hidden>
+          <div class="config-block">
+            <div class="config-label-row">
+              <span class="config-label">词句范围</span>
+              <span class="pool-badge" id="phrase-pool-badge">52 个词句</span>
+            </div>
+            <div class="chip-grid" id="phrase-scope-chips">
+              <button type="button" class="chip" data-pcat="hira">平假名词 <small>26</small></button>
+              <button type="button" class="chip" data-pcat="kata">片假名外来语 <small>26</small></button>
+              <button type="button" class="chip" data-pcat="rule">长音・促音・助词 <small>18</small></button>
+              <button type="button" class="chip" data-pcat="sent">实用短句 <small>20</small></button>
+              <button type="button" class="chip chip-warn" data-ppreset="weak">薄弱词句 <small id="weak-phrase-count-label">0</small></button>
             </div>
           </div>
         </div>
@@ -264,6 +310,7 @@
 
         <div class="feedback-line" id="feedback-line" aria-live="polite">
           <span class="feedback-text" id="feedback-text">选择正确的读音</span>
+          <button type="button" class="feedback-example" id="feedback-example" hidden></button>
         </div>
 
         <div class="choices-grid" id="choices-grid" role="group" aria-label="答案选项">
@@ -350,10 +397,18 @@
           <button type="button" class="seg-btn" data-value="kata">片假名</button>
           <button type="button" class="seg-btn" data-value="both">双对照</button>
         </div>
-        <div class="segmented seg-3" id="chart-group-seg">
+        <div class="segmented seg-5" id="phrase-cat-seg" hidden>
+          <button type="button" class="seg-btn active" data-value="all">全部</button>
+          <button type="button" class="seg-btn" data-value="hira">平假名</button>
+          <button type="button" class="seg-btn" data-value="kata">外来语</button>
+          <button type="button" class="seg-btn" data-value="rule">规则</button>
+          <button type="button" class="seg-btn" data-value="sent">短句</button>
+        </div>
+        <div class="segmented seg-4" id="chart-group-seg">
           <button type="button" class="seg-btn active" data-value="seion">清音</button>
           <button type="button" class="seg-btn" data-value="dakuon">浊音</button>
           <button type="button" class="seg-btn" data-value="yoon">拗音</button>
+          <button type="button" class="seg-btn" data-value="phrase">词句</button>
         </div>
       </div>
 
@@ -372,24 +427,28 @@
         </div>
 
         <div id="kana-chart-grid" class="kana-chart-grid"></div>
+        <div id="phrase-chart-list" class="phrase-chart-list" hidden></div>
       </div>
 
       <!-- Selected Kana Detail Drawer -->
       <div id="chart-detail-bar" class="chart-detail-bar" hidden>
-        <div class="detail-kana-pair">
-          <span class="detail-hira" id="detail-hira">あ</span>
-          <span class="detail-kata" id="detail-kata">ア</span>
-        </div>
-        <div class="detail-info">
-          <div class="detail-romaji-row">
-            <strong id="detail-romaji">a</strong>
-            <span class="detail-note" id="detail-note"></span>
+        <div class="detail-top-row">
+          <div class="detail-kana-pair">
+            <span class="detail-hira" id="detail-hira">あ</span>
+            <span class="detail-kata" id="detail-kata">ア</span>
           </div>
-          <div class="detail-stats" id="detail-stats">尚未练习</div>
+          <div class="detail-info">
+            <div class="detail-romaji-row">
+              <strong id="detail-romaji">a</strong>
+              <span class="detail-note" id="detail-note"></span>
+            </div>
+            <div class="detail-stats" id="detail-stats">尚未练习</div>
+          </div>
+          <button type="button" class="detail-speak-btn" id="detail-speak-btn" aria-label="朗读">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+          </button>
         </div>
-        <button type="button" class="detail-speak-btn" id="detail-speak-btn" aria-label="朗读">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-        </button>
+        <div class="detail-examples" id="detail-examples"></div>
       </div>
 
       <nav class="bottom-nav" aria-label="主导航">

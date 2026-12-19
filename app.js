@@ -1,7 +1,14 @@
 (function () {
   'use strict';
 
-  const { entries, byId, rows, confusableMap, confusablePresetIds } = window.KANA_DATA;
+  const { entries, byId, rows, confusableMap, confusablePresetIds, kanaExamples, phrases, phraseById } = window.KANA_DATA;
+
+  const PHRASE_CAT_LABELS = {
+    hira: '平假名词',
+    kata: '外来语',
+    rule: '长音/促音/助词',
+    sent: '实用短句',
+  };
 
   const STORAGE_KEYS = {
     settings: 'kana_trainer_settings_v1',
@@ -12,10 +19,14 @@
 
   // ===== Default Settings =====
   const DEFAULT_SETTINGS = {
+    kind: 'kana',         // 'kana' | 'phrase'
     script: 'mixed',      // 'hira' | 'kata' | 'mixed'
     mode: 'visual',       // 'visual' | 'listen' | 'pair'
+    phraseMode: 'p_romaji', // 'p_romaji' | 'p_meaning' | 'p_listen'
     scopes: ['seion'],    // array of 'seion' | 'dakuon' | 'yoon'
     preset: null,         // null | 'confusable' | 'weak'
+    phraseCats: ['hira', 'kata'], // array of 'hira' | 'kata' | 'rule' | 'sent'
+    phrasePreset: null,   // null | 'weak'
     selectedRows: [],     // empty = all rows in selected scopes
     length: '60s',        // '30s' | '60s' | '20q' | 'endless'
     stealth: true,
@@ -39,6 +50,7 @@
   let chartState = {
     script: 'hira',
     group: 'seion',
+    phraseCat: 'all',
     selectedId: null,
   };
 
@@ -282,10 +294,12 @@
         speechTimer = null;
       }
 
-      const utter = new SpeechSynthesisUtterance(item.hira);
+      const rawText = typeof item === 'string' ? item : (item.text || item.hira);
+      const text = rawText.replace(/\s+/g, '');
+      const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'ja-JP';
       if (jpVoice) utter.voice = jpVoice;
-      utter.rate = 0.9;
+      utter.rate = text.length >= 5 ? 0.88 : 0.9;
       utter.pitch = 1.0;
       utter.volume = 1.0;
       // Keep reference to prevent WebKit/iOS GC dropping the utterance mid-playback
@@ -395,7 +409,29 @@
       .map((e) => e.id);
   }
 
+  function getWeakPhraseIds() {
+    return phrases
+      .filter((p) => {
+        const s = kanaStats[p.id];
+        if (!s || s.attempts === 0) return false;
+        const acc = s.correct / s.attempts;
+        const avgMs = s.totalMs / s.attempts;
+        return acc < 0.8 || avgMs > 2800 || s.lastWrong;
+      })
+      .map((p) => p.id);
+  }
+
+  function getActivePhrasePool() {
+    if (settings.phrasePreset === 'weak') {
+      return getWeakPhraseIds().map((id) => phraseById[id]).filter(Boolean);
+    }
+    return phrases.filter((p) => settings.phraseCats.includes(p.cat));
+  }
+
   function getActivePool() {
+    if (settings.kind === 'phrase') {
+      return getActivePhrasePool();
+    }
     if (settings.preset === 'confusable') {
       return confusablePresetIds.map((id) => byId[id]).filter(Boolean);
     }
@@ -412,6 +448,10 @@
     return pool;
   }
 
+  function isListenModeActive() {
+    return settings.kind === 'phrase' ? settings.phraseMode === 'p_listen' : settings.mode === 'listen';
+  }
+
   // ===== Home View Rendering =====
   function renderHome() {
     dailyStats = loadDailyStats();
@@ -426,6 +466,18 @@
       $('#home-avg-ms').textContent = '--';
     }
 
+    const isPhrase = settings.kind === 'phrase';
+
+    // Kind toggle visibility
+    $$('[data-setting="kind"] .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.value === settings.kind);
+    });
+    $('#block-kana-script').hidden = isPhrase;
+    $('#block-kana-mode').hidden = isPhrase;
+    $('#card-kana-scope').hidden = isPhrase;
+    $('#block-phrase-mode').hidden = !isPhrase;
+    $('#card-phrase-scope').hidden = !isPhrase;
+
     // Segmented controls
     $$('[data-setting="script"] .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.value === settings.script);
@@ -433,11 +485,14 @@
     $$('[data-setting="mode"] .mode-card').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.value === settings.mode);
     });
+    $$('[data-setting="phraseMode"] .mode-card').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.value === settings.phraseMode);
+    });
     $$('[data-setting="length"] .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.value === settings.length);
     });
 
-    // Scope & Presets
+    // Kana Scope & Presets
     $$('#scope-chips [data-scope]').forEach((btn) => {
       btn.classList.toggle('active', !settings.preset && settings.scopes.includes(btn.dataset.scope));
     });
@@ -445,8 +500,18 @@
       btn.classList.toggle('active', settings.preset === btn.dataset.preset);
     });
 
+    // Phrase Scope & Presets
+    $$('#phrase-scope-chips [data-pcat]').forEach((btn) => {
+      btn.classList.toggle('active', !settings.phrasePreset && settings.phraseCats.includes(btn.dataset.pcat));
+    });
+    $$('#phrase-scope-chips [data-ppreset]').forEach((btn) => {
+      btn.classList.toggle('active', settings.phrasePreset === btn.dataset.ppreset);
+    });
+
     const weakIds = getWeakKanaIds();
     $('#weak-count-label').textContent = weakIds.length;
+    const weakPhraseIds = getWeakPhraseIds();
+    $('#weak-phrase-count-label').textContent = weakPhraseIds.length;
 
     // Row picker
     renderRowChips();
@@ -461,15 +526,26 @@
 
     // Pool badge & start button
     const pool = getActivePool();
-    const badge = $('#pool-count-badge');
     const startBtn = $('#btn-start');
 
-    if (pool.length === 0) {
-      badge.textContent = settings.preset === 'weak' ? '暂无薄弱项' : '请选择范围';
-      startBtn.disabled = true;
+    if (isPhrase) {
+      const pBadge = $('#phrase-pool-badge');
+      if (pool.length === 0) {
+        pBadge.textContent = settings.phrasePreset === 'weak' ? '暂无薄弱词句' : '请选择范围';
+        startBtn.disabled = true;
+      } else {
+        pBadge.textContent = `${pool.length} 个词句`;
+        startBtn.disabled = false;
+      }
     } else {
-      badge.textContent = `${pool.length} 个假名`;
-      startBtn.disabled = false;
+      const badge = $('#pool-count-badge');
+      if (pool.length === 0) {
+        badge.textContent = settings.preset === 'weak' ? '暂无薄弱项' : '请选择范围';
+        startBtn.disabled = true;
+      } else {
+        badge.textContent = `${pool.length} 个假名`;
+        startBtn.disabled = false;
+      }
     }
   }
 
@@ -523,7 +599,15 @@
       btn.addEventListener('click', () => switchView(btn.dataset.nav));
     });
 
-    // Settings: script / mode / length
+    // Settings: kind / script / mode / phraseMode / length
+    $$('[data-setting="kind"] .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        settings.kind = btn.dataset.value;
+        saveSettings();
+        renderHome();
+      });
+    });
+
     $$('[data-setting="script"] .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         settings.script = btn.dataset.value;
@@ -540,9 +624,50 @@
       });
     });
 
+    $$('[data-setting="phraseMode"] .mode-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        settings.phraseMode = btn.dataset.value;
+        saveSettings();
+        renderHome();
+      });
+    });
+
     $$('[data-setting="length"] .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         settings.length = btn.dataset.value;
+        saveSettings();
+        renderHome();
+      });
+    });
+
+    // Phrase Scope chips
+    $$('#phrase-scope-chips [data-pcat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cat = btn.dataset.pcat;
+        if (settings.phrasePreset) {
+          settings.phrasePreset = null;
+          settings.phraseCats = [cat];
+        } else {
+          if (settings.phraseCats.includes(cat)) {
+            if (settings.phraseCats.length > 1) {
+              settings.phraseCats = settings.phraseCats.filter((x) => x !== cat);
+            }
+          } else {
+            settings.phraseCats.push(cat);
+          }
+        }
+        saveSettings();
+        renderHome();
+      });
+    });
+
+    $$('#phrase-scope-chips [data-ppreset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (getWeakPhraseIds().length === 0) {
+          showToast('还没有薄弱词句记录，先练一轮吧！');
+          return;
+        }
+        settings.phrasePreset = settings.phrasePreset === 'weak' ? null : 'weak';
         saveSettings();
         renderHome();
       });
@@ -655,7 +780,7 @@
     // Start Quiz
     $('#btn-start').addEventListener('click', () => {
       ensureAudioCtx();
-      if (settings.mode === 'listen') {
+      if (isListenModeActive()) {
         muted = false;
         $('#btn-quiz-sound').classList.remove('muted');
       } else {
@@ -694,6 +819,15 @@
       }
     });
 
+    $('#feedback-example').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const word = e.currentTarget.dataset.word;
+      if (word) {
+        ensureAudioCtx();
+        speakKana(word, null, null, true);
+      }
+    });
+
     // Tap prompt card to skip wait after answering wrong
     $('#prompt-card').addEventListener('click', (e) => {
       if (e.target.closest('#btn-prompt-speak') || e.target.closest('#prompt-audio')) return;
@@ -721,7 +855,7 @@
     $('#btn-summary-home').addEventListener('click', () => switchView('home'));
     $('#btn-retry-all').addEventListener('click', () => {
       ensureAudioCtx();
-      if (settings.mode === 'listen') {
+      if (isListenModeActive()) {
         muted = false;
         $('#btn-quiz-sound').classList.remove('muted');
       } else {
@@ -732,19 +866,21 @@
         pool = session.pool;
         showToast('薄弱项已清空，重练上一轮题目');
       }
-      startQuiz(pool);
+      startQuiz(pool, session?.kind || settings.kind);
     });
     $('#btn-retry-weak').addEventListener('click', () => {
       ensureAudioCtx();
-      if (settings.mode === 'listen') {
+      if (isListenModeActive()) {
         muted = false;
         $('#btn-quiz-sound').classList.remove('muted');
       } else {
         primeSpeech();
       }
+      const kind = session?.kind || settings.kind;
+      const lookup = kind === 'phrase' ? phraseById : byId;
       const weakIds = session?.reviewIds || [];
-      const pool = weakIds.map((id) => byId[id]).filter(Boolean);
-      if (pool.length > 0) startQuiz(pool);
+      const pool = weakIds.map((id) => lookup[id]).filter(Boolean);
+      if (pool.length > 0) startQuiz(pool, kind);
     });
 
     // Chart controls
@@ -764,8 +900,29 @@
         $$('#chart-group-seg .seg-btn').forEach((b) =>
           b.classList.toggle('active', b === btn)
         );
+        if (chartState.group === 'phrase') {
+          $('#chart-detail-bar').hidden = true;
+        }
         renderChart();
       });
+    });
+
+    $$('#phrase-cat-seg .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        chartState.phraseCat = btn.dataset.value;
+        $$('#phrase-cat-seg .seg-btn').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        renderChart();
+      });
+    });
+
+    $('#phrase-chart-list').addEventListener('click', (e) => {
+      const card = e.target.closest('.phrase-row-card');
+      if (!card || !card.dataset.id) return;
+      ensureAudioCtx();
+      const item = phraseById[card.dataset.id];
+      if (item) speakKana(item, null, null, true);
     });
 
     $('#kana-chart-grid').addEventListener('click', (e) => {
@@ -786,17 +943,38 @@
       }
     });
 
+    $('#detail-examples').addEventListener('click', (e) => {
+      const chip = e.target.closest('.ex-chip');
+      if (!chip || !chip.dataset.word) return;
+      ensureAudioCtx();
+      speakKana(chip.dataset.word, null, null, true);
+    });
+
     $('#btn-drill-weak-chart').addEventListener('click', () => {
+      ensureAudioCtx();
+      if (chartState.group === 'phrase') {
+        const weak = getWeakPhraseIds().map((id) => phraseById[id]).filter(Boolean);
+        if (weak.length === 0) {
+          showToast('目前没有薄弱词句，先去练一轮吧！');
+          return;
+        }
+        settings.kind = 'phrase';
+        settings.phrasePreset = 'weak';
+        saveSettings();
+        primeSpeech();
+        startQuiz(weak, 'phrase');
+        return;
+      }
       const weak = getWeakKanaIds().map((id) => byId[id]).filter(Boolean);
       if (weak.length === 0) {
         showToast('目前没有薄弱项，继续保持！');
         return;
       }
+      settings.kind = 'kana';
       settings.preset = 'weak';
       saveSettings();
-      ensureAudioCtx();
       primeSpeech();
-      startQuiz(weak);
+      startQuiz(weak, 'kana');
     });
 
     // Backup Modal
@@ -843,10 +1021,10 @@
         if (!parsed || typeof parsed.stats !== 'object' || Array.isArray(parsed.stats)) {
           throw new Error('bad format');
         }
-        // Keep only valid kana IDs with numeric stats
+        // Keep only valid kana or phrase IDs with numeric stats
         const cleaned = {};
         Object.entries(parsed.stats).forEach(([id, s]) => {
-          if (byId[id] && s && typeof s.attempts === 'number' && typeof s.correct === 'number') {
+          if ((byId[id] || phraseById[id]) && s && typeof s.attempts === 'number' && typeof s.correct === 'number') {
             cleaned[id] = {
               attempts: Math.max(0, Math.round(s.attempts)),
               correct: Math.max(0, Math.round(s.correct)),
@@ -916,21 +1094,24 @@
   }
 
   // ===== Quiz Engine =====
-  function startQuiz(pool) {
+  function startQuiz(pool, kindOverride = null) {
     if (!pool || pool.length === 0) {
-      showToast('练习范围为空，请先选择假名');
+      showToast('练习范围为空，请先选择内容');
       return;
     }
 
     stopTimers();
 
+    const kind = kindOverride || settings.kind;
+    const isPhrase = kind === 'phrase';
     const isTimed = settings.length === '30s' || settings.length === '60s';
     const timeLimitSec = settings.length === '30s' ? 30 : settings.length === '60s' ? 60 : 0;
     const totalQuestions = settings.length === '20q' ? 20 : 0;
 
     session = {
+      kind,
       pool: pool.slice(),
-      mode: settings.mode,
+      mode: isPhrase ? settings.phraseMode : settings.mode,
       script: settings.script,
       isTimed,
       timeLimitMs: timeLimitSec * 1000,
@@ -1088,19 +1269,50 @@
     return result;
   }
 
+  function generatePhraseDistractors(target, count = 3) {
+    const usedIds = new Set([target.id]);
+    const usedText = new Set([target.text]);
+    const usedMeaning = new Set([target.meaning]);
+    const result = [];
+
+    const tryAdd = (cand) => {
+      if (!cand || usedIds.has(cand.id)) return false;
+      if (usedText.has(cand.text) || usedMeaning.has(cand.meaning)) return false;
+      usedIds.add(cand.id);
+      usedText.add(cand.text);
+      usedMeaning.add(cand.meaning);
+      result.push(cand);
+      return true;
+    };
+
+    const sameCatPool = shuffle(session.pool.filter((p) => p.cat === target.cat));
+    const sameCatAll = shuffle(phrases.filter((p) => p.cat === target.cat));
+    const byLenAll = shuffle(phrases.filter((p) => Math.abs(p.text.length - target.text.length) <= 2));
+
+    for (const c of [...sameCatPool, ...sameCatAll, ...byLenAll, ...shuffle(phrases)]) {
+      if (result.length >= count) break;
+      tryAdd(c);
+    }
+    return result;
+  }
+
   function nextQuestion() {
     if (!session || session.finished) return;
 
+    const isPhrase = session.kind === 'phrase';
     const item = pickNextItem();
     session.lastItemId = item.id;
-    const promptScript = pickScriptForItem();
-    const answerScript = session.mode === 'pair'
+    const promptScript = isPhrase ? 'phrase' : pickScriptForItem();
+    const answerScript = !isPhrase && session.mode === 'pair'
       ? (promptScript === 'hira' ? 'kata' : 'hira')
       : promptScript;
 
-    const distractors = generateDistractors(item, 3);
+    const distractors = isPhrase
+      ? generatePhraseDistractors(item, 3)
+      : generateDistractors(item, 3);
     const options = shuffle([item, ...distractors]);
     const correctIndex = options.findIndex((o) => o.id === item.id);
+    const isListen = isPhrase ? session.mode === 'p_listen' : session.mode === 'listen';
 
     session.current = {
       item,
@@ -1108,10 +1320,11 @@
       answerScript,
       options,
       correctIndex,
+      isListen,
     };
     session.locked = false;
     session.canSkip = false;
-    session.awaitingAudioStart = session.mode === 'listen' && !muted && !ttsMissing;
+    session.awaitingAudioStart = isListen && !muted && !ttsMissing;
     session.questionStartMs = performance.now();
 
     // Update Header Progress
@@ -1136,13 +1349,17 @@
     const audioBtn = $('#prompt-audio');
     const miniSpeak = $('#btn-prompt-speak');
     const feedback = $('#feedback-text');
+    const exBtn = $('#feedback-example');
     const ttsNote = $('#tts-fallback-note');
     feedback.className = 'feedback-text';
+    exBtn.hidden = true;
+    exBtn.dataset.word = '';
+    exBtn.textContent = '';
 
     // Reset font modifiers
-    promptChar.classList.remove('font-mincho', 'weight-reg', 'weight-bold');
+    promptChar.classList.remove('font-mincho', 'weight-reg', 'weight-bold', 'yoon', 'is-word', 'is-sentence');
     let fontBadge = '';
-    if (settings.randfont && session.mode !== 'listen') {
+    if (settings.randfont && !isListen) {
       const useMincho = Math.random() < 0.5;
       if (useMincho) {
         promptChar.classList.add('font-mincho');
@@ -1154,14 +1371,19 @@
       else if (Math.random() > 0.65) promptChar.classList.add('weight-bold');
     }
 
-    if (session.mode === 'listen') {
+    if (isListen) {
       visualWrap.hidden = true;
       promptChar.textContent = '';
       audioBtn.hidden = false;
       miniSpeak.hidden = true;
       ttsNote.hidden = !(muted || ttsMissing || !('speechSynthesis' in window));
-      $('#prompt-tag').textContent = promptScript === 'hira' ? '听音选平假名' : '听音选片假名';
-      feedback.textContent = '听读音，选出对应的假名';
+      if (isPhrase) {
+        $('#prompt-tag').textContent = `听音选词 · ${PHRASE_CAT_LABELS[item.cat] || '词句'}`;
+        feedback.textContent = '听发音，选出对应的词句';
+      } else {
+        $('#prompt-tag').textContent = promptScript === 'hira' ? '听音选平假名' : '听音选片假名';
+        feedback.textContent = '听读音，选出对应的假名';
+      }
       const currentSession = session;
       const currentQ = session.current;
       speakKana(item, pulseAudioRing, () => {
@@ -1170,6 +1392,16 @@
           currentSession.questionStartMs = performance.now();
         }
       });
+    } else if (isPhrase) {
+      visualWrap.hidden = false;
+      audioBtn.hidden = true;
+      miniSpeak.hidden = false;
+      const txt = item.text;
+      promptChar.textContent = txt;
+      promptChar.classList.add(item.cat === 'sent' || txt.length >= 7 ? 'is-sentence' : 'is-word');
+      $('#prompt-tag').textContent = (PHRASE_CAT_LABELS[item.cat] || '词句') + fontBadge;
+      feedback.textContent = session.mode === 'p_meaning' ? '选出对应的中文意思' : '选出正确的读音';
+      retriggerAnimation(visualWrap);
     } else if (session.mode === 'pair') {
       visualWrap.hidden = false;
       audioBtn.hidden = true;
@@ -1199,7 +1431,21 @@
       btn.disabled = false;
       btn.className = 'choice-btn';
 
-      if (session.mode === 'visual') {
+      if (isPhrase) {
+        if (session.mode === 'p_romaji') {
+          btn.textContent = opt.romaji;
+          btn.classList.add('is-phrase');
+          if (opt.romaji.length >= 13) btn.classList.add('is-phrase-long');
+        } else if (session.mode === 'p_meaning') {
+          btn.textContent = opt.meaning;
+          btn.classList.add('is-phrase');
+          if (opt.meaning.length >= 8) btn.classList.add('is-phrase-long');
+        } else {
+          btn.textContent = opt.text;
+          btn.classList.add('is-kana', 'is-phrase');
+          if (opt.text.length >= 8) btn.classList.add('is-phrase-long');
+        }
+      } else if (session.mode === 'visual') {
         const text = opt.romaji;
         btn.textContent = text;
         if (text.length >= 6) btn.classList.add('is-romaji-long');
@@ -1279,9 +1525,31 @@
 
     const card = $('#prompt-card');
     const feedback = $('#feedback-text');
+    const exBtn = $('#feedback-example');
     const msText = elapsedMs >= 1000 ? `${(elapsedMs / 1000).toFixed(2)}s` : `${elapsedMs}ms`;
+    const isPhrase = session.kind === 'phrase';
+    const isListen = !!session.current.isListen;
 
-    if (isCorrect) {
+    if (isPhrase) {
+      if (isCorrect) {
+        card.classList.add('state-correct');
+        feedback.className = 'feedback-text ok';
+        const speedTag = elapsedMs < 950 ? ' ⚡' : '';
+        feedback.textContent = `${item.romaji} · ${item.meaning} · ${msText}${speedTag}`;
+        playSfx('correct');
+      } else {
+        session.canSkip = true;
+        card.classList.add('state-wrong', 'can-skip');
+        feedback.className = 'feedback-text bad';
+        feedback.textContent = `正确：${item.text} = ${item.romaji}（${item.meaning}）`;
+        playSfx('wrong');
+      }
+      if (item.note) {
+        exBtn.hidden = false;
+        exBtn.dataset.word = item.text;
+        exBtn.textContent = `提示：${item.note}`;
+      }
+    } else if (isCorrect) {
       card.classList.add('state-correct');
       feedback.className = 'feedback-text ok';
       const speedTag = elapsedMs < 650 ? ' ⚡' : elapsedMs < 1100 ? ' ✓' : '';
@@ -1302,22 +1570,41 @@
       playSfx('wrong');
     }
 
-    // In listen mode, briefly reveal the kana on wrong answer
-    if (session.mode === 'listen' && !isCorrect) {
+    // Show clickable example word for single kana feedback
+    if (!isPhrase && kanaExamples[item.id]) {
+      const ex = kanaExamples[item.id][promptScript] || kanaExamples[item.id].hira;
+      if (ex && (!isCorrect || !settings.rapid)) {
+        exBtn.hidden = false;
+        exBtn.dataset.word = ex[0];
+        exBtn.textContent = `例：${ex[0]} (${ex[1]}) ${ex[2]}`;
+      }
+    }
+
+    // In listen mode, briefly reveal the kana/phrase on wrong answer
+    if (isListen && !isCorrect) {
       $('#prompt-visual').hidden = false;
       $('#prompt-audio').hidden = true;
-      const ch = item[promptScript];
-      $('#prompt-char').textContent = ch;
-      $('#prompt-char').classList.toggle('yoon', ch.length > 1);
+      const pChar = $('#prompt-char');
+      pChar.classList.remove('yoon', 'is-word', 'is-sentence');
+      if (isPhrase) {
+        pChar.textContent = item.text;
+        pChar.classList.add(item.cat === 'sent' || item.text.length >= 7 ? 'is-sentence' : 'is-word');
+      } else {
+        const ch = item[promptScript];
+        pChar.textContent = ch;
+        pChar.classList.toggle('yoon', ch.length > 1);
+      }
     }
 
     // Auto speak on visual / pair mode to reinforce pronunciation reflex
-    if (settings.autospeak && session.mode !== 'listen') {
+    if (settings.autospeak && !isListen) {
       speakKana(item);
     }
 
     // Schedule next question or finish (rapid mode tightens correct transition)
-    const delayMs = isCorrect ? (settings.rapid ? 150 : 340) : (settings.rapid ? 820 : 980);
+    const delayMs = isCorrect
+      ? (settings.rapid ? 150 : (isPhrase ? 520 : 340))
+      : (settings.rapid ? 900 : (isPhrase ? 1280 : 1080));
     const reachedLimit = !session.isTimed && session.totalQuestions > 0 && session.history.length >= session.totalQuestions;
 
     session.nextTimeout = setTimeout(() => {
@@ -1360,9 +1647,18 @@
     $('#sum-streak').textContent = session.bestStreak;
     $('#sum-reflex').textContent = `${reflexPct}% (${reflexCount}题)`;
 
-    const modeLabel = { visual: '看字选音', listen: '听音选字', pair: '平片互配' }[session.mode];
+    const isPhrase = session.kind === 'phrase';
+    const modeLabel = {
+      visual: '看字选音',
+      listen: '听音选字',
+      pair: '平片互配',
+      p_romaji: '看词选音',
+      p_meaning: '看词选义',
+      p_listen: '听音选词',
+    }[session.mode];
     const lenLabel = { '30s': '30秒冲刺', '60s': '60秒冲刺', '20q': '20题挑战', endless: '无尽练习' }[settings.length];
     $('#summary-subtitle').textContent = `${modeLabel} · ${lenLabel}`;
+    $('#sum-review-title').textContent = isPhrase ? '待巩固词句（错题 / 偏慢）' : '待巩固假名（错题 / 偏慢）';
 
     let grade = '继续加油，肌肉记忆形成中！';
     if (acc >= 95 && avgMs < 850) grade = '神速反应！已达反射级 🔥';
@@ -1383,8 +1679,9 @@
       map[h.id].count += 1;
     });
 
+    const slowThreshold = isPhrase ? 2600 : 1500;
     const reviewItems = Object.values(map)
-      .filter((r) => r.misses > 0 || r.maxMs >= 1500)
+      .filter((r) => r.misses > 0 || r.maxMs >= slowThreshold)
       .sort((a, b) => (b.misses - a.misses) || (b.maxMs - a.maxMs))
       .slice(0, 12);
 
@@ -1395,18 +1692,34 @@
     const retryWeakBtn = $('#btn-retry-weak');
 
     if (reviewItems.length === 0) {
-      listEl.innerHTML = `<div class="review-empty">✨ 全对且反应飞快，没有需要巩固的假名！</div>`;
+      listEl.innerHTML = `<div class="review-empty">✨ 全对且反应飞快，没有需要巩固的${isPhrase ? '词句' : '假名'}！</div>`;
       retryWeakBtn.hidden = true;
     } else {
       retryWeakBtn.hidden = false;
+      const lookup = isPhrase ? phraseById : byId;
       listEl.innerHTML = reviewItems
         .map((r) => {
-          const k = byId[r.id];
+          const k = lookup[r.id];
+          if (!k) return '';
           const avgK = Math.round(r.totalMs / r.count);
           const badge =
             r.misses > 0
               ? `<span class="review-badge miss">错 ${r.misses} 次</span>`
               : `<span class="review-badge slow">${fmtMs(avgK)}</span>`;
+          if (isPhrase) {
+            return `
+              <div class="review-item">
+                <div class="review-meta">
+                  <span class="review-romaji" style="font-family:var(--font-jp)">${k.text}</span>
+                  <span class="review-pair">${k.romaji} · ${k.meaning}</span>
+                </div>
+                ${badge}
+                <button type="button" class="review-speak-btn" data-speak="${k.id}" aria-label="朗读 ${k.text}">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                </button>
+              </div>
+            `;
+          }
           return `
             <div class="review-item">
               <div class="review-kana">${k.hira} <span style="opacity:.5;font-size:20px">${k.kata}</span></div>
@@ -1426,7 +1739,8 @@
       listEl.querySelectorAll('[data-speak]').forEach((btn) => {
         btn.addEventListener('click', () => {
           ensureAudioCtx();
-          speakKana(byId[btn.dataset.speak], null, null, true);
+          const item = (isPhrase ? phraseById : byId)[btn.dataset.speak];
+          speakKana(item, null, null, true);
         });
       });
     }
@@ -1437,6 +1751,46 @@
   // ===== Chart View Rendering =====
   function renderChart() {
     const grid = $('#kana-chart-grid');
+    const phraseList = $('#phrase-chart-list');
+    const isPhraseTab = chartState.group === 'phrase';
+
+    $('#chart-script-seg').hidden = isPhraseTab;
+    $('#phrase-cat-seg').hidden = !isPhraseTab;
+    grid.hidden = isPhraseTab;
+    phraseList.hidden = !isPhraseTab;
+
+    if (isPhraseTab) {
+      const filtered = chartState.phraseCat === 'all'
+        ? phrases
+        : phrases.filter((p) => p.cat === chartState.phraseCat);
+      phraseList.innerHTML = filtered
+        .map((p) => {
+          const lvl = getMasteryLevel(p.id);
+          const s = kanaStats[p.id];
+          const avgText = s && s.attempts > 0 ? fmtMs(Math.round(s.totalMs / s.attempts)) : '';
+          return `
+            <button type="button" class="phrase-row-card lvl-${lvl}" data-id="${p.id}">
+              <div class="phrase-row-main">
+                <div class="phrase-row-top">
+                  <span class="phrase-row-jp">${p.text}</span>
+                  <span class="phrase-row-romaji">${p.romaji}</span>
+                </div>
+                <div class="phrase-row-sub">
+                  <span>${p.meaning}</span>
+                  ${p.note ? `<span class="phrase-row-note">${p.note}</span>` : ''}
+                </div>
+              </div>
+              <div class="phrase-row-right">
+                <span class="phrase-row-cat">${PHRASE_CAT_LABELS[p.cat] || ''}</span>
+                ${avgText ? `<span class="cell-ms">${avgText}</span>` : ''}
+              </div>
+            </button>
+          `;
+        })
+        .join('');
+      return;
+    }
+
     const groupRows = rows.filter((r) => r.group === chartState.group);
 
     grid.innerHTML = groupRows
@@ -1491,11 +1845,26 @@
 
     const s = kanaStats[item.id];
     if (!s || s.attempts === 0) {
-      $('#detail-stats').textContent = '尚未练习 · 点击右侧按钮重听发音';
+      $('#detail-stats').textContent = '尚未练习 · 点击右侧按钮或下方例词朗读';
     } else {
       const acc = Math.round((s.correct / s.attempts) * 100);
       const avg = Math.round(s.totalMs / s.attempts);
       $('#detail-stats').textContent = `已练 ${s.attempts} 次 · 准确率 ${acc}% · 平均 ${fmtMs(avg)}`;
+    }
+
+    const exBox = $('#detail-examples');
+    const ex = kanaExamples[item.id];
+    if (ex) {
+      const chips = [];
+      if (ex.hira) {
+        chips.push(`<button type="button" class="ex-chip" data-word="${ex.hira[0]}"><span class="ex-word">${ex.hira[0]}</span><span class="ex-meta">${ex.hira[2]}</span></button>`);
+      }
+      if (ex.kata) {
+        chips.push(`<button type="button" class="ex-chip" data-word="${ex.kata[0]}"><span class="ex-word">${ex.kata[0]}</span><span class="ex-meta">${ex.kata[2]}</span></button>`);
+      }
+      exBox.innerHTML = chips.join('');
+    } else {
+      exBox.innerHTML = '';
     }
   }
 
