@@ -1,0 +1,1474 @@
+(function () {
+  'use strict';
+
+  const { entries, byId, rows, confusableMap, confusablePresetIds } = window.KANA_DATA;
+
+  const STORAGE_KEYS = {
+    settings: 'kana_trainer_settings_v1',
+    stats: 'kana_trainer_stats_v1',
+    daily: 'kana_trainer_daily_v1',
+    theme: 'kana_trainer_theme_v1',
+  };
+
+  // ===== Default Settings =====
+  const DEFAULT_SETTINGS = {
+    script: 'mixed',      // 'hira' | 'kata' | 'mixed'
+    mode: 'visual',       // 'visual' | 'listen' | 'pair'
+    scopes: ['seion'],    // array of 'seion' | 'dakuon' | 'yoon'
+    preset: null,         // null | 'confusable' | 'weak'
+    selectedRows: [],     // empty = all rows in selected scopes
+    length: '60s',        // '30s' | '60s' | '20q' | 'endless'
+    stealth: true,
+    smart: true,
+    rapid: false,
+    randfont: false,
+    autospeak: false,
+    sfx: false,
+  };
+
+  // ===== State =====
+  let settings = loadJSON(STORAGE_KEYS.settings, DEFAULT_SETTINGS);
+  settings = { ...DEFAULT_SETTINGS, ...settings };
+  let kanaStats = loadJSON(STORAGE_KEYS.stats, {});
+  let dailyStats = loadDailyStats();
+  let muted = !!settings.stealth;
+  let bossActive = false;
+  let bossPausedRemainingMs = 0;
+
+  let chartState = {
+    script: 'hira',
+    group: 'seion',
+    selectedId: null,
+  };
+
+  let session = null;
+  let audioCtx = null;
+  let jpVoice = null;
+  let speechPrimed = false;
+  let ttsMissing = false;
+  let toastTimer = null;
+
+  // ===== DOM Helpers =====
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+  const views = {
+    home: $('#view-home'),
+    quiz: $('#view-quiz'),
+    summary: $('#view-summary'),
+    chart: $('#view-chart'),
+  };
+
+  // ===== Init =====
+  initTheme();
+  applyStealthMode();
+  initSpeechVoices();
+  bindEvents();
+  renderHome();
+  renderChart();
+
+  // ===== Storage Helpers =====
+  function loadJSON(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function saveJSON(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function todayKey() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function loadDailyStats() {
+    const raw = loadJSON(STORAGE_KEYS.daily, null);
+    const key = todayKey();
+    if (raw && raw.date === key) return raw;
+    return { date: key, count: 0, correct: 0, totalMs: 0 };
+  }
+
+  function saveSettings() {
+    saveJSON(STORAGE_KEYS.settings, settings);
+  }
+
+  // ===== Theme =====
+  function initTheme() {
+    const saved = localStorage.getItem(STORAGE_KEYS.theme);
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const theme = saved || (prefersDark ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme', theme);
+  }
+
+  function toggleTheme() {
+    const current = document.documentElement.getAttribute('data-theme');
+    const next = current === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(STORAGE_KEYS.theme, next);
+  }
+
+  function applyStealthMode() {
+    const on = !!settings.stealth;
+    document.documentElement.setAttribute('data-stealth', on ? 'on' : 'off');
+    document.title = on ? '笔记' : '仮名速练 · 日语假名读音反应训练';
+    $('#brand-mark').textContent = on ? '≡' : 'あ';
+    $('#home-title').textContent = on ? '笔记' : '仮名速练';
+    $('#home-subtitle').textContent = on ? '日常记录与待办（点标题隐蔽）' : '平假名・片假名读音反应训练';
+    $('#chart-title').textContent = on ? '索引表' : '假名图谱';
+    $('#chart-subtitle').textContent = on ? '点单元格查看详情' : '点击任意假名听发音・查看掌握度';
+    $('#streak-icon').textContent = on ? '×' : '🔥';
+    $$('.nav-lbl-home').forEach((el) => { el.textContent = on ? '记录' : '速练'; });
+    $$('.nav-lbl-chart').forEach((el) => { el.textContent = on ? '索引' : '图谱'; });
+    $('#btn-quiz-sound').classList.toggle('muted', muted);
+  }
+
+  function toggleBossScreen(forceState) {
+    const next = typeof forceState === 'boolean' ? forceState : !bossActive;
+    bossActive = next;
+    const overlay = $('#boss-overlay');
+    overlay.hidden = !next;
+    if (next) {
+      const now = new Date();
+      $('#boss-date').textContent = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      if (session && !session.finished && session.isTimed) {
+        bossPausedRemainingMs = Math.max(0, session.endTime - performance.now());
+      }
+    } else if (session && !session.finished && session.isTimed && bossPausedRemainingMs > 0) {
+      session.endTime = performance.now() + bossPausedRemainingMs;
+      bossPausedRemainingMs = 0;
+    }
+  }
+
+  // ===== Audio: SFX (Web Audio API) & TTS (ja-JP) =====
+  function ensureAudioCtx() {
+    if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playSfx(type) {
+    if (muted || !settings.sfx) return;
+    ensureAudioCtx();
+    if (!audioCtx) return;
+
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+
+    if (type === 'correct') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(587.33, now); // D5
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.075); // A5
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.11, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.start(now);
+      osc.stop(now + 0.17);
+      if (navigator.vibrate) navigator.vibrate(10);
+    } else if (type === 'wrong') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(210, now);
+      osc.frequency.exponentialRampToValueAtTime(145, now + 0.14);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.start(now);
+      osc.stop(now + 0.19);
+      if (navigator.vibrate) navigator.vibrate([22, 30, 22]);
+    } else if (type === 'finish') {
+      [523.25, 659.25, 783.99].forEach((freq, idx) => {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = 'sine';
+        o.connect(g);
+        g.connect(audioCtx.destination);
+        const t = now + idx * 0.09;
+        o.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.exponentialRampToValueAtTime(0.09, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+        o.start(t);
+        o.stop(t + 0.26);
+      });
+    }
+  }
+
+  function initSpeechVoices() {
+    if (!('speechSynthesis' in window)) {
+      ttsMissing = true;
+      showVoiceHint('当前浏览器不支持语音朗读，建议使用 Safari 或 Chrome。');
+      return;
+    }
+
+    const pickVoice = () => {
+      const voices = window.speechSynthesis.getVoices() || [];
+      if (!voices.length) return;
+      // Prefer high-quality Japanese voices
+      jpVoice =
+        voices.find((v) => v.lang === 'ja-JP' && /Kyoko|Otoya|Google|Haruka|Nanami|Ayumi|Sayaka/i.test(v.name)) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('ja')) ||
+        null;
+
+      if (!jpVoice) {
+        ttsMissing = true;
+        showVoiceHint('未检测到日语语音包，听音模式可能无声，可在系统设置中添加日语语音。');
+      } else {
+        ttsMissing = false;
+        $('#voice-status-hint').hidden = true;
+      }
+    };
+
+    pickVoice();
+    window.speechSynthesis.onvoiceschanged = pickVoice;
+  }
+
+  function primeSpeech() {
+    if (speechPrimed || muted || !('speechSynthesis' in window)) return;
+    speechPrimed = true;
+    try {
+      const u = new SpeechSynthesisUtterance('');
+      u.volume = 0;
+      u.lang = 'ja-JP';
+      window.speechSynthesis.speak(u);
+    } catch {
+      // ignore priming errors
+    }
+  }
+
+  function showVoiceHint(msg) {
+    const el = $('#voice-status-hint');
+    el.textContent = msg;
+    el.hidden = false;
+  }
+
+  function speakKana(item, onPulse, onStart) {
+    if (muted || !item || !('speechSynthesis' in window)) {
+      if (onStart) onStart();
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const text = item.hira;
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'ja-JP';
+      if (jpVoice) utter.voice = jpVoice;
+      utter.rate = 0.92;
+      utter.pitch = 1.0;
+
+      let started = false;
+      const notifyStart = () => {
+        if (!started) {
+          started = true;
+          if (onStart) onStart();
+        }
+      };
+
+      utter.onstart = () => {
+        notifyStart();
+        if (onPulse) onPulse(true);
+      };
+
+      if (onPulse) {
+        onPulse(true);
+        utter.onend = () => onPulse(false);
+        utter.onerror = () => {
+          notifyStart();
+          onPulse(false);
+        };
+        setTimeout(() => onPulse(false), 1200);
+      } else {
+        utter.onerror = notifyStart;
+      }
+
+      window.speechSynthesis.speak(utter);
+      if (onStart) setTimeout(notifyStart, 420);
+    } catch {
+      if (onPulse) onPulse(false);
+      if (onStart) onStart();
+    }
+  }
+
+  // ===== Navigation =====
+  function switchView(name) {
+    Object.entries(views).forEach(([k, el]) => {
+      el.classList.toggle('active', k === name);
+    });
+    $$('.bottom-nav .nav-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.nav === name);
+    });
+    if (name === 'home') renderHome();
+    if (name === 'chart') renderChart();
+  }
+
+  // ===== Toast =====
+  function showToast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.hidden = true;
+    }, 1800);
+  }
+
+  // ===== Mastery Helpers =====
+  function getMasteryLevel(id) {
+    const s = kanaStats[id];
+    if (!s || s.attempts === 0) return 'none';
+    const acc = s.correct / s.attempts;
+    const avgMs = s.totalMs / s.attempts;
+    if (acc < 0.72 || (s.attempts >= 2 && avgMs > 2200)) return 'weak';
+    if (acc >= 0.88 && avgMs <= 1250 && s.attempts >= 3) return 'good';
+    return 'mid';
+  }
+
+  function getWeakKanaIds() {
+    return entries
+      .filter((e) => {
+        const s = kanaStats[e.id];
+        if (!s || s.attempts === 0) return false;
+        const acc = s.correct / s.attempts;
+        const avgMs = s.totalMs / s.attempts;
+        return acc < 0.8 || avgMs > 1800 || s.lastWrong;
+      })
+      .map((e) => e.id);
+  }
+
+  function getActivePool() {
+    if (settings.preset === 'confusable') {
+      return confusablePresetIds.map((id) => byId[id]).filter(Boolean);
+    }
+    if (settings.preset === 'weak') {
+      return getWeakKanaIds().map((id) => byId[id]).filter(Boolean);
+    }
+
+    let pool = entries.filter((e) => settings.scopes.includes(e.group));
+    if (settings.selectedRows.length > 0) {
+      const rowSet = new Set(settings.selectedRows);
+      const filtered = pool.filter((e) => rowSet.has(e.row));
+      if (filtered.length > 0) pool = filtered;
+    }
+    return pool;
+  }
+
+  // ===== Home View Rendering =====
+  function renderHome() {
+    dailyStats = loadDailyStats();
+    $('#home-today-count').textContent = dailyStats.count;
+    if (dailyStats.count > 0) {
+      const acc = Math.round((dailyStats.correct / dailyStats.count) * 100);
+      const avg = Math.round(dailyStats.totalMs / dailyStats.count);
+      $('#home-today-acc').textContent = `${acc}%`;
+      $('#home-avg-ms').textContent = avg >= 1000 ? `${(avg / 1000).toFixed(2)}s` : `${avg}ms`;
+    } else {
+      $('#home-today-acc').textContent = '--';
+      $('#home-avg-ms').textContent = '--';
+    }
+
+    // Segmented controls
+    $$('[data-setting="script"] .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.value === settings.script);
+    });
+    $$('[data-setting="mode"] .mode-card').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.value === settings.mode);
+    });
+    $$('[data-setting="length"] .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.value === settings.length);
+    });
+
+    // Scope & Presets
+    $$('#scope-chips [data-scope]').forEach((btn) => {
+      btn.classList.toggle('active', !settings.preset && settings.scopes.includes(btn.dataset.scope));
+    });
+    $$('#scope-chips [data-preset]').forEach((btn) => {
+      btn.classList.toggle('active', settings.preset === btn.dataset.preset);
+    });
+
+    const weakIds = getWeakKanaIds();
+    $('#weak-count-label').textContent = weakIds.length;
+
+    // Row picker
+    renderRowChips();
+
+    // Toggles
+    $('#opt-stealth').checked = !!settings.stealth;
+    $('#opt-smart').checked = settings.smart;
+    $('#opt-rapid').checked = settings.rapid;
+    $('#opt-randfont').checked = settings.randfont;
+    $('#opt-autospeak').checked = settings.autospeak;
+    $('#opt-sfx').checked = settings.sfx;
+
+    // Pool badge & start button
+    const pool = getActivePool();
+    const badge = $('#pool-count-badge');
+    const startBtn = $('#btn-start');
+
+    if (pool.length === 0) {
+      badge.textContent = settings.preset === 'weak' ? '暂无薄弱项' : '请选择范围';
+      startBtn.disabled = true;
+    } else {
+      badge.textContent = `${pool.length} 个假名`;
+      startBtn.disabled = false;
+    }
+  }
+
+  function renderRowChips() {
+    const rowContainer = $('#row-chips');
+    const availableRows = rows.filter((r) => !r.chartOnly && settings.scopes.includes(r.group));
+    const toggleBtn = $('#btn-toggle-rows');
+    const summary = $('#row-filter-summary');
+
+    if (settings.preset) {
+      toggleBtn.disabled = true;
+      toggleBtn.style.opacity = '0.5';
+      summary.textContent = settings.preset === 'confusable' ? '易混模式' : '薄弱模式';
+      $('#row-picker-panel').hidden = true;
+      toggleBtn.setAttribute('aria-expanded', 'false');
+      return;
+    }
+
+    toggleBtn.disabled = false;
+    toggleBtn.style.opacity = '1';
+
+    const validSelected = settings.selectedRows.filter((id) =>
+      availableRows.some((r) => r.id === id)
+    );
+    settings.selectedRows = validSelected;
+
+    summary.textContent =
+      validSelected.length === 0 ? '全部行' : `已选 ${validSelected.length} 行`;
+
+    rowContainer.innerHTML = availableRows
+      .map(
+        (r) =>
+          `<button type="button" class="row-chip ${validSelected.includes(r.id) ? 'active' : ''}" data-row="${r.id}">${r.label}</button>`
+      )
+      .join('');
+  }
+
+  // ===== Event Binding =====
+  function bindEvents() {
+    // Theme
+    $('#btn-theme').addEventListener('click', toggleTheme);
+
+    // Boss Key triggers
+    $('#brand-boss-trigger').addEventListener('click', () => toggleBossScreen(true));
+    $('#chart-boss-trigger').addEventListener('click', () => toggleBossScreen(true));
+    $('#btn-boss-key').addEventListener('click', () => toggleBossScreen(true));
+    $('#btn-boss-back').addEventListener('click', () => toggleBossScreen(false));
+
+    // Navigation
+    $$('.bottom-nav .nav-btn').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.nav));
+    });
+
+    // Settings: script / mode / length
+    $$('[data-setting="script"] .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        settings.script = btn.dataset.value;
+        saveSettings();
+        renderHome();
+      });
+    });
+
+    $$('[data-setting="mode"] .mode-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        settings.mode = btn.dataset.value;
+        saveSettings();
+        renderHome();
+      });
+    });
+
+    $$('[data-setting="length"] .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        settings.length = btn.dataset.value;
+        saveSettings();
+        renderHome();
+      });
+    });
+
+    // Scope chips
+    $$('#scope-chips [data-scope]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sc = btn.dataset.scope;
+        if (settings.preset) {
+          settings.preset = null;
+          settings.scopes = [sc];
+          settings.selectedRows = [];
+        } else {
+          if (settings.scopes.includes(sc)) {
+            if (settings.scopes.length > 1) {
+              settings.scopes = settings.scopes.filter((x) => x !== sc);
+            }
+          } else {
+            settings.scopes.push(sc);
+          }
+        }
+        saveSettings();
+        renderHome();
+      });
+    });
+
+    $$('#scope-chips [data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = btn.dataset.preset;
+        if (p === 'weak' && getWeakKanaIds().length === 0) {
+          showToast('还没有错题或偏慢记录，先练一轮吧！');
+          return;
+        }
+        settings.preset = settings.preset === p ? null : p;
+        saveSettings();
+        renderHome();
+      });
+    });
+
+    // Row picker toggle
+    $('#btn-toggle-rows').addEventListener('click', () => {
+      const btn = $('#btn-toggle-rows');
+      const panel = $('#row-picker-panel');
+      const expanded = btn.getAttribute('aria-expanded') === 'true';
+      btn.setAttribute('aria-expanded', String(!expanded));
+      panel.hidden = expanded;
+    });
+
+    $('#row-chips').addEventListener('click', (e) => {
+      const chip = e.target.closest('.row-chip');
+      if (!chip) return;
+      const r = chip.dataset.row;
+      if (settings.selectedRows.includes(r)) {
+        settings.selectedRows = settings.selectedRows.filter((x) => x !== r);
+      } else {
+        settings.selectedRows.push(r);
+      }
+      saveSettings();
+      renderHome();
+    });
+
+    $('#btn-rows-all').addEventListener('click', () => {
+      settings.selectedRows = [];
+      saveSettings();
+      renderHome();
+    });
+
+    $('#btn-rows-none').addEventListener('click', () => {
+      const firstRow = rows.find((r) => !r.chartOnly && settings.scopes.includes(r.group));
+      settings.selectedRows = firstRow ? [firstRow.id] : [];
+      saveSettings();
+      renderHome();
+      showToast('至少保留 1 行');
+    });
+
+    // Toggles
+    $('#opt-stealth').addEventListener('change', (e) => {
+      settings.stealth = e.target.checked;
+      if (settings.stealth) {
+        settings.autospeak = false;
+        settings.sfx = false;
+        muted = true;
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      } else {
+        muted = false;
+      }
+      saveSettings();
+      applyStealthMode();
+      renderHome();
+    });
+    $('#opt-smart').addEventListener('change', (e) => {
+      settings.smart = e.target.checked;
+      saveSettings();
+    });
+    $('#opt-rapid').addEventListener('change', (e) => {
+      settings.rapid = e.target.checked;
+      saveSettings();
+    });
+    $('#opt-randfont').addEventListener('change', (e) => {
+      settings.randfont = e.target.checked;
+      saveSettings();
+    });
+    $('#opt-autospeak').addEventListener('change', (e) => {
+      settings.autospeak = e.target.checked;
+      saveSettings();
+    });
+    $('#opt-sfx').addEventListener('change', (e) => {
+      settings.sfx = e.target.checked;
+      saveSettings();
+    });
+
+    // Start Quiz
+    $('#btn-start').addEventListener('click', () => {
+      ensureAudioCtx();
+      primeSpeech();
+      startQuiz(getActivePool());
+    });
+
+    // Quiz controls
+    $('#btn-quiz-exit').addEventListener('click', () => {
+      if (session && session.history.length > 0 && settings.length === 'endless') {
+        finishQuiz();
+      } else {
+        stopTimers();
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+        session = null;
+        switchView('home');
+      }
+    });
+
+    $('#btn-quiz-sound').addEventListener('click', () => {
+      muted = !muted;
+      $('#btn-quiz-sound').classList.toggle('muted', muted);
+      if (muted && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+    });
+
+    $('#prompt-audio').addEventListener('click', () => {
+      if (session && session.current) {
+        speakKana(session.current.item, pulseAudioRing);
+      }
+    });
+
+    $('#btn-prompt-speak').addEventListener('click', () => {
+      if (session && session.current) {
+        speakKana(session.current.item, pulseAudioRing);
+      }
+    });
+
+    // Tap prompt card to skip wait after answering wrong
+    $('#prompt-card').addEventListener('click', (e) => {
+      if (e.target.closest('#btn-prompt-speak') || e.target.closest('#prompt-audio')) return;
+      if (session && session.locked && session.canSkip && !session.finished) {
+        if (session.nextTimeout) {
+          clearTimeout(session.nextTimeout);
+          session.nextTimeout = null;
+        }
+        const reachedLimit = !session.isTimed && session.totalQuestions > 0 && session.history.length >= session.totalQuestions;
+        if (reachedLimit) finishQuiz();
+        else nextQuestion();
+      }
+    });
+
+    // Use pointerdown for zero-lift-delay mobile response
+    $$('.choice-btn').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        e.preventDefault();
+        handleAnswer(Number(btn.dataset.index));
+      });
+    });
+
+    // Summary controls
+    $('#btn-summary-home').addEventListener('click', () => switchView('home'));
+    $('#btn-retry-all').addEventListener('click', () => {
+      ensureAudioCtx();
+      primeSpeech();
+      let pool = getActivePool();
+      if (pool.length === 0 && session && session.pool && session.pool.length > 0) {
+        pool = session.pool;
+        showToast('薄弱项已清空，重练上一轮题目');
+      }
+      startQuiz(pool);
+    });
+    $('#btn-retry-weak').addEventListener('click', () => {
+      ensureAudioCtx();
+      primeSpeech();
+      const weakIds = session?.reviewIds || [];
+      const pool = weakIds.map((id) => byId[id]).filter(Boolean);
+      if (pool.length > 0) startQuiz(pool);
+    });
+
+    // Chart controls
+    $$('#chart-script-seg .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        chartState.script = btn.dataset.value;
+        $$('#chart-script-seg .seg-btn').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        renderChart();
+      });
+    });
+
+    $$('#chart-group-seg .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        chartState.group = btn.dataset.value;
+        $$('#chart-group-seg .seg-btn').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        renderChart();
+      });
+    });
+
+    $('#kana-chart-grid').addEventListener('click', (e) => {
+      const cell = e.target.closest('.chart-cell');
+      if (!cell || !cell.dataset.id) return;
+      ensureAudioCtx();
+      chartState.selectedId = cell.dataset.id;
+      const item = byId[cell.dataset.id];
+      speakKana(item);
+      updateChartSelection();
+      renderChartDetail(item);
+    });
+
+    $('#detail-speak-btn').addEventListener('click', () => {
+      if (chartState.selectedId) {
+        ensureAudioCtx();
+        speakKana(byId[chartState.selectedId]);
+      }
+    });
+
+    $('#btn-drill-weak-chart').addEventListener('click', () => {
+      const weak = getWeakKanaIds().map((id) => byId[id]).filter(Boolean);
+      if (weak.length === 0) {
+        showToast('目前没有薄弱项，继续保持！');
+        return;
+      }
+      settings.preset = 'weak';
+      saveSettings();
+      ensureAudioCtx();
+      primeSpeech();
+      startQuiz(weak);
+    });
+
+    // Backup Modal
+    $('#btn-open-backup').addEventListener('click', () => {
+      $('#backup-textarea').value = '';
+      $('#backup-modal').hidden = false;
+    });
+    $('#btn-close-backup').addEventListener('click', () => {
+      $('#backup-modal').hidden = true;
+    });
+    $('#backup-modal').addEventListener('click', (e) => {
+      if (e.target.id === 'backup-modal') $('#backup-modal').hidden = true;
+    });
+    $('#btn-export-backup').addEventListener('click', async () => {
+      const payload = JSON.stringify({
+        v: 1,
+        exportedAt: new Date().toISOString(),
+        stats: kanaStats,
+        daily: dailyStats,
+      });
+      const ta = $('#backup-textarea');
+      ta.value = payload;
+      ta.select();
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(payload);
+          showToast('备份已复制到剪贴板');
+        } else {
+          document.execCommand('copy');
+          showToast('已生成，请长按全选复制');
+        }
+      } catch {
+        showToast('已生成，请长按全选复制');
+      }
+    });
+    $('#btn-import-backup').addEventListener('click', () => {
+      const raw = $('#backup-textarea').value.trim();
+      if (!raw) {
+        showToast('请先粘贴备份 JSON');
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed.stats !== 'object' || Array.isArray(parsed.stats)) {
+          throw new Error('bad format');
+        }
+        // Keep only valid kana IDs with numeric stats
+        const cleaned = {};
+        Object.entries(parsed.stats).forEach(([id, s]) => {
+          if (byId[id] && s && typeof s.attempts === 'number' && typeof s.correct === 'number') {
+            cleaned[id] = {
+              attempts: Math.max(0, Math.round(s.attempts)),
+              correct: Math.max(0, Math.round(s.correct)),
+              totalMs: Math.max(0, Number(s.totalMs) || 0),
+              lastWrong: !!s.lastWrong,
+            };
+          }
+        });
+        kanaStats = cleaned;
+        saveJSON(STORAGE_KEYS.stats, kanaStats);
+        if (parsed.daily && typeof parsed.daily.date === 'string') {
+          dailyStats = {
+            date: parsed.daily.date,
+            count: Math.max(0, Number(parsed.daily.count) || 0),
+            correct: Math.max(0, Number(parsed.daily.correct) || 0),
+            totalMs: Math.max(0, Number(parsed.daily.totalMs) || 0),
+          };
+          saveJSON(STORAGE_KEYS.daily, dailyStats);
+        }
+        $('#backup-modal').hidden = true;
+        renderChart();
+        renderHome();
+        showToast(`已恢复 ${Object.keys(cleaned).length} 个假名记录`);
+      } catch {
+        showToast('备份格式无效，请检查内容');
+      }
+    });
+
+    $('#btn-reset-stats').addEventListener('click', () => {
+      if (confirm('确定要清空所有练习记录和掌握度数据吗？')) {
+        kanaStats = {};
+        dailyStats = { date: todayKey(), count: 0, correct: 0, totalMs: 0 };
+        saveJSON(STORAGE_KEYS.stats, kanaStats);
+        saveJSON(STORAGE_KEYS.daily, dailyStats);
+        chartState.selectedId = null;
+        $('#chart-detail-bar').hidden = true;
+        renderChart();
+        renderHome();
+        showToast('记录已清空');
+      }
+    });
+
+    // Keyboard shortcuts (desktop convenience)
+    window.addEventListener('keydown', (e) => {
+      if (e.key.toLowerCase() === 'b' || (e.key === 'Tab' && views.quiz.classList.contains('active'))) {
+        e.preventDefault();
+        toggleBossScreen();
+        return;
+      }
+      if (bossActive) {
+        if (e.key === 'Escape') toggleBossScreen(false);
+        return;
+      }
+      if (views.quiz.classList.contains('active') && session && !session.finished) {
+        if (['1', '2', '3', '4'].includes(e.key)) {
+          handleAnswer(Number(e.key) - 1);
+        } else if (e.key === ' ' || e.key.toLowerCase() === 'r') {
+          e.preventDefault();
+          if (session.current) speakKana(session.current.item, pulseAudioRing);
+        } else if (e.key === 'Escape') {
+          $('#btn-quiz-exit').click();
+        }
+      } else if (views.home.classList.contains('active') && e.key === 'Enter') {
+        if (!$('#btn-start').disabled) $('#btn-start').click();
+      }
+    });
+  }
+
+  // ===== Quiz Engine =====
+  function startQuiz(pool) {
+    if (!pool || pool.length === 0) {
+      showToast('练习范围为空，请先选择假名');
+      return;
+    }
+
+    stopTimers();
+
+    const isTimed = settings.length === '30s' || settings.length === '60s';
+    const timeLimitSec = settings.length === '30s' ? 30 : settings.length === '60s' ? 60 : 0;
+    const totalQuestions = settings.length === '20q' ? 20 : 0;
+
+    session = {
+      pool: pool.slice(),
+      mode: settings.mode,
+      script: settings.script,
+      isTimed,
+      timeLimitMs: timeLimitSec * 1000,
+      endTime: isTimed ? performance.now() + timeLimitSec * 1000 : 0,
+      totalQuestions,
+      history: [],
+      streak: 0,
+      bestStreak: 0,
+      lastItemId: null,
+      locked: false,
+      canSkip: false,
+      finished: false,
+      current: null,
+      questionStartMs: 0,
+      awaitingAudioStart: false,
+      timerInterval: null,
+      nextTimeout: null,
+    };
+
+    $('#streak-badge').hidden = true;
+    $('#quiz-progress-pill').classList.remove('urgent');
+    $('#quiz-progress-bar').style.width = isTimed ? '100%' : '0%';
+
+    switchView('quiz');
+    nextQuestion();
+
+    session.timerInterval = setInterval(updateTimers, 80);
+  }
+
+  function stopTimers() {
+    if (session) {
+      if (session.timerInterval) clearInterval(session.timerInterval);
+      if (session.nextTimeout) clearTimeout(session.nextTimeout);
+      session.timerInterval = null;
+      session.nextTimeout = null;
+    }
+  }
+
+  function updateTimers() {
+    if (!session || session.finished || bossActive) return;
+    const now = performance.now();
+
+    if (!session.locked) {
+      const elapsed = session.awaitingAudioStart ? 0 : Math.max(0, now - session.questionStartMs);
+      $('#prompt-timer').textContent = `${(elapsed / 1000).toFixed(1)}s`;
+    }
+
+    if (session.isTimed) {
+      const remaining = Math.max(0, session.endTime - now);
+      const secText = (remaining / 1000).toFixed(remaining < 10000 ? 1 : 0);
+      $('#quiz-counter').textContent = `${secText}s · ${session.history.length}题`;
+      const pct = (remaining / session.timeLimitMs) * 100;
+      $('#quiz-progress-bar').style.width = `${pct}%`;
+      $('#quiz-progress-pill').classList.toggle('urgent', remaining <= 7000);
+
+      if (remaining <= 0) {
+        finishQuiz();
+      }
+    }
+  }
+
+  function pickNextItem() {
+    const pool = session.pool;
+    if (pool.length === 1) return pool[0];
+
+    const candidates = pool.filter((item) => item.id !== session.lastItemId);
+
+    // Light weighted random favoring weaker / less practiced kana
+    const weights = candidates.map((item) => {
+      const s = kanaStats[item.id];
+      if (!s || s.attempts === 0) return 1.5;
+      const acc = s.correct / s.attempts;
+      let w = 1.0;
+      if (acc < 0.7) w += 1.6;
+      else if (acc < 0.85) w += 0.8;
+      if (s.lastWrong) w += 1.2;
+      const avgMs = s.totalMs / s.attempts;
+      if (avgMs > 1800) w += 0.6;
+      return w;
+    });
+
+    const totalW = weights.reduce((a, b) => a + b, 0);
+    let r = Math.random() * totalW;
+    for (let i = 0; i < candidates.length; i++) {
+      r -= weights[i];
+      if (r <= 0) return candidates[i];
+    }
+    return candidates[candidates.length - 1];
+  }
+
+  function pickScriptForItem() {
+    if (session.script === 'hira') return 'hira';
+    if (session.script === 'kata') return 'kata';
+    return Math.random() < 0.5 ? 'hira' : 'kata';
+  }
+
+  function generateDistractors(target, count = 3) {
+    // Avoid picking entries with overlapping primary romaji sound (ji/dji, zu/dzu)
+    const baseRomaji = (e) => e.romaji.split(' ')[0];
+    const targetBase = baseRomaji(target);
+
+    const usedIds = new Set([target.id]);
+    const usedBases = new Set([targetBase]);
+    const result = [];
+
+    const tryAdd = (cand) => {
+      if (!cand || usedIds.has(cand.id)) return false;
+      const b = baseRomaji(cand);
+      if (usedBases.has(b)) return false;
+      usedIds.add(cand.id);
+      usedBases.add(b);
+      result.push(cand);
+      return true;
+    };
+
+    if (settings.smart && confusableMap[target.id]) {
+      const confIds = shuffle(Array.from(confusableMap[target.id]));
+      // Prefer confusables in the active pool first, then same group
+      const inPool = confIds
+        .map((id) => byId[id])
+        .filter((e) => e && session.pool.some((p) => p.id === e.id));
+      const sameGroup = confIds
+        .map((id) => byId[id])
+        .filter((e) => e && e.group === target.group);
+      const others = confIds.map((id) => byId[id]).filter(Boolean);
+
+      for (const c of [...inPool, ...sameGroup, ...others]) {
+        if (result.length >= count) break;
+        tryAdd(c);
+      }
+    }
+
+    // Fill remaining from pool first, then full entries
+    const poolShuffled = shuffle(session.pool.slice());
+    for (const c of poolShuffled) {
+      if (result.length >= count) break;
+      tryAdd(c);
+    }
+
+    if (result.length < count) {
+      const sameGroupAll = shuffle(entries.filter((e) => e.group === target.group));
+      for (const c of sameGroupAll) {
+        if (result.length >= count) break;
+        tryAdd(c);
+      }
+    }
+
+    if (result.length < count) {
+      for (const c of shuffle(entries.slice())) {
+        if (result.length >= count) break;
+        tryAdd(c);
+      }
+    }
+
+    return result;
+  }
+
+  function nextQuestion() {
+    if (!session || session.finished) return;
+
+    const item = pickNextItem();
+    session.lastItemId = item.id;
+    const promptScript = pickScriptForItem();
+    const answerScript = session.mode === 'pair'
+      ? (promptScript === 'hira' ? 'kata' : 'hira')
+      : promptScript;
+
+    const distractors = generateDistractors(item, 3);
+    const options = shuffle([item, ...distractors]);
+    const correctIndex = options.findIndex((o) => o.id === item.id);
+
+    session.current = {
+      item,
+      promptScript,
+      answerScript,
+      options,
+      correctIndex,
+    };
+    session.locked = false;
+    session.canSkip = false;
+    session.awaitingAudioStart = session.mode === 'listen' && !muted && !ttsMissing;
+    session.questionStartMs = performance.now();
+
+    // Update Header Progress
+    if (!session.isTimed) {
+      if (session.totalQuestions > 0) {
+        const idx = session.history.length + 1;
+        $('#quiz-counter').textContent = `${idx} / ${session.totalQuestions}`;
+        $('#quiz-progress-bar').style.width = `${(session.history.length / session.totalQuestions) * 100}%`;
+      } else {
+        $('#quiz-counter').textContent = `已完成 ${session.history.length} 题`;
+        $('#quiz-progress-bar').style.width = '100%';
+      }
+    }
+
+    // Reset card styling
+    const card = $('#prompt-card');
+    card.classList.remove('state-correct', 'state-wrong', 'can-skip');
+    $('#prompt-timer').textContent = '0.0s';
+
+    const visualWrap = $('#prompt-visual');
+    const promptChar = $('#prompt-char');
+    const audioBtn = $('#prompt-audio');
+    const miniSpeak = $('#btn-prompt-speak');
+    const feedback = $('#feedback-text');
+    const ttsNote = $('#tts-fallback-note');
+    feedback.className = 'feedback-text';
+
+    // Reset font modifiers
+    promptChar.classList.remove('font-mincho', 'weight-reg', 'weight-bold');
+    let fontBadge = '';
+    if (settings.randfont && session.mode !== 'listen') {
+      const useMincho = Math.random() < 0.5;
+      if (useMincho) {
+        promptChar.classList.add('font-mincho');
+        fontBadge = ' · 明朝';
+      } else {
+        fontBadge = ' · 黑体';
+      }
+      if (Math.random() < 0.35) promptChar.classList.add('weight-reg');
+      else if (Math.random() > 0.65) promptChar.classList.add('weight-bold');
+    }
+
+    if (session.mode === 'listen') {
+      visualWrap.hidden = true;
+      audioBtn.hidden = false;
+      miniSpeak.hidden = true;
+      ttsNote.hidden = !(muted || ttsMissing || !('speechSynthesis' in window));
+      $('#prompt-tag').textContent = promptScript === 'hira' ? '听音选平假名' : '听音选片假名';
+      feedback.textContent = '听读音，选出对应的假名';
+      const currentSession = session;
+      const currentQ = session.current;
+      speakKana(item, pulseAudioRing, () => {
+        if (currentSession && currentSession.current === currentQ && currentSession.awaitingAudioStart) {
+          currentSession.awaitingAudioStart = false;
+          currentSession.questionStartMs = performance.now();
+        }
+      });
+    } else if (session.mode === 'pair') {
+      visualWrap.hidden = false;
+      audioBtn.hidden = true;
+      miniSpeak.hidden = false;
+      const ch = item[promptScript];
+      promptChar.textContent = ch;
+      promptChar.classList.toggle('yoon', ch.length > 1);
+      $('#prompt-tag').textContent = (promptScript === 'hira' ? '平 → 片' : '片 → 平') + fontBadge;
+      feedback.textContent = promptScript === 'hira' ? '选出对应的片假名' : '选出对应的平假名';
+      retriggerAnimation(visualWrap);
+    } else {
+      visualWrap.hidden = false;
+      audioBtn.hidden = true;
+      miniSpeak.hidden = false;
+      const ch = item[promptScript];
+      promptChar.textContent = ch;
+      promptChar.classList.toggle('yoon', ch.length > 1);
+      $('#prompt-tag').textContent = (promptScript === 'hira' ? '平假名' : '片假名') + fontBadge;
+      feedback.textContent = '快速选出正确读音';
+      retriggerAnimation(visualWrap);
+    }
+
+    // Render 4 choices
+    const btns = $$('.choice-btn');
+    options.forEach((opt, idx) => {
+      const btn = btns[idx];
+      btn.disabled = false;
+      btn.className = 'choice-btn';
+
+      if (session.mode === 'visual') {
+        const text = opt.romaji;
+        btn.textContent = text;
+        if (text.length >= 6) btn.classList.add('is-romaji-long');
+      } else {
+        const ch = opt[answerScript];
+        btn.textContent = ch;
+        btn.classList.add('is-kana');
+        if (ch.length > 1) btn.classList.add('is-yoon');
+      }
+    });
+  }
+
+  function handleAnswer(choiceIndex) {
+    if (!session || session.locked || session.finished || !session.current) return;
+    session.locked = true;
+
+    const elapsedMs = Math.round(performance.now() - session.questionStartMs);
+    const { item, promptScript, correctIndex, options } = session.current;
+    const isCorrect = choiceIndex === correctIndex;
+
+    // Update streak
+    if (isCorrect) {
+      session.streak += 1;
+      if (session.streak > session.bestStreak) session.bestStreak = session.streak;
+    } else {
+      session.streak = 0;
+    }
+
+    const streakBadge = $('#streak-badge');
+    if (session.streak >= 2) {
+      streakBadge.hidden = false;
+      $('#streak-count').textContent = session.streak;
+      retriggerAnimation(streakBadge, 'pop');
+    } else {
+      streakBadge.hidden = true;
+    }
+
+    // Record history
+    session.history.push({
+      id: item.id,
+      promptScript,
+      correct: isCorrect,
+      ms: elapsedMs,
+      chosenId: options[choiceIndex].id,
+    });
+
+    // Update persistent stats
+    const prev = kanaStats[item.id] || { attempts: 0, correct: 0, totalMs: 0, lastWrong: false };
+    prev.attempts += 1;
+    if (isCorrect) {
+      prev.correct += 1;
+      prev.lastWrong = false;
+    } else {
+      prev.lastWrong = true;
+    }
+    prev.totalMs += Math.min(elapsedMs, 8000);
+    kanaStats[item.id] = prev;
+    saveJSON(STORAGE_KEYS.stats, kanaStats);
+
+    dailyStats.count += 1;
+    if (isCorrect) dailyStats.correct += 1;
+    dailyStats.totalMs += Math.min(elapsedMs, 8000);
+    saveJSON(STORAGE_KEYS.daily, dailyStats);
+
+    // Visual & Audio Feedback
+    const btns = $$('.choice-btn');
+    btns.forEach((b, idx) => {
+      b.disabled = true;
+      if (idx === correctIndex) {
+        b.classList.add('correct');
+      } else if (idx === choiceIndex && !isCorrect) {
+        b.classList.add('wrong');
+      } else {
+        b.classList.add('dimmed');
+      }
+    });
+
+    const card = $('#prompt-card');
+    const feedback = $('#feedback-text');
+    const msText = elapsedMs >= 1000 ? `${(elapsedMs / 1000).toFixed(2)}s` : `${elapsedMs}ms`;
+
+    if (isCorrect) {
+      card.classList.add('state-correct');
+      feedback.className = 'feedback-text ok';
+      const speedTag = elapsedMs < 650 ? ' ⚡' : elapsedMs < 1100 ? ' ✓' : '';
+      feedback.textContent = `${item[promptScript]} = ${item.romaji} · ${msText}${speedTag}`;
+      playSfx('correct');
+    } else {
+      const chosen = options[choiceIndex];
+      session.canSkip = true;
+      card.classList.add('state-wrong', 'can-skip');
+      feedback.className = 'feedback-text bad';
+      if (session.mode === 'visual') {
+        feedback.textContent = `你选 ${chosen[promptScript]}(${chosen.romaji.split(' ')[0]}) · 正确 ${item[promptScript]}(${item.romaji.split(' ')[0]})`;
+      } else if (session.mode === 'pair') {
+        feedback.textContent = `你选 ${chosen[session.current.answerScript]}(${chosen.romaji.split(' ')[0]}) · 正确 ${item[session.current.answerScript]}(${item.romaji.split(' ')[0]})`;
+      } else {
+        feedback.textContent = `你选 ${chosen[session.current.answerScript]}(${chosen.romaji.split(' ')[0]}) · 正确 ${item.hira}/${item.kata}(${item.romaji.split(' ')[0]})`;
+      }
+      playSfx('wrong');
+    }
+
+    // In listen mode, briefly reveal the kana on wrong answer
+    if (session.mode === 'listen' && !isCorrect) {
+      $('#prompt-visual').hidden = false;
+      $('#prompt-audio').hidden = true;
+      const ch = item[promptScript];
+      $('#prompt-char').textContent = ch;
+      $('#prompt-char').classList.toggle('yoon', ch.length > 1);
+    }
+
+    // Auto speak on visual / pair mode to reinforce pronunciation reflex
+    if (settings.autospeak && session.mode !== 'listen') {
+      speakKana(item);
+    }
+
+    // Schedule next question or finish (rapid mode tightens correct transition)
+    const delayMs = isCorrect ? (settings.rapid ? 150 : 340) : (settings.rapid ? 820 : 980);
+    const reachedLimit = !session.isTimed && session.totalQuestions > 0 && session.history.length >= session.totalQuestions;
+
+    session.nextTimeout = setTimeout(() => {
+      if (!session || session.finished) return;
+      if (reachedLimit) {
+        finishQuiz();
+      } else {
+        nextQuestion();
+      }
+    }, delayMs);
+  }
+
+  function finishQuiz() {
+    if (!session || session.finished) return;
+    session.finished = true;
+    stopTimers();
+
+    const hist = session.history;
+    const total = hist.length;
+
+    if (total === 0) {
+      switchView('home');
+      return;
+    }
+
+    playSfx('finish');
+
+    const correctCount = hist.filter((h) => h.correct).length;
+    const acc = Math.round((correctCount / total) * 100);
+    const totalMs = hist.reduce((sum, h) => sum + h.ms, 0);
+    const avgMs = Math.round(totalMs / total);
+    const fastMs = Math.min(...hist.map((h) => h.ms));
+    const reflexCount = hist.filter((h) => h.correct && h.ms < 650).length;
+    const reflexPct = Math.round((reflexCount / total) * 100);
+
+    $('#sum-acc').textContent = `${acc}%`;
+    $('#sum-count').textContent = total;
+    $('#sum-avg-ms').textContent = fmtMs(avgMs);
+    $('#sum-fast-ms').textContent = fmtMs(fastMs);
+    $('#sum-streak').textContent = session.bestStreak;
+    $('#sum-reflex').textContent = `${reflexPct}% (${reflexCount}题)`;
+
+    const modeLabel = { visual: '看字选音', listen: '听音选字', pair: '平片互配' }[session.mode];
+    const lenLabel = { '30s': '30秒冲刺', '60s': '60秒冲刺', '20q': '20题挑战', endless: '无尽练习' }[settings.length];
+    $('#summary-subtitle').textContent = `${modeLabel} · ${lenLabel}`;
+
+    let grade = '继续加油，肌肉记忆形成中！';
+    if (acc >= 95 && avgMs < 850) grade = '神速反应！已达反射级 🔥';
+    else if (acc >= 90 && avgMs < 1300) grade = '非常熟练，节奏稳健！';
+    else if (acc >= 80) grade = '表现不错，再压一压反应时间！';
+    else if (acc >= 60) grade = '稳步进步，重点巩固下面的错题';
+    $('#sum-grade').textContent = grade;
+
+    // Build review list (wrong first, then slowest > 1400ms)
+    const map = {};
+    hist.forEach((h) => {
+      if (!map[h.id]) {
+        map[h.id] = { id: h.id, misses: 0, maxMs: 0, totalMs: 0, count: 0 };
+      }
+      if (!h.correct) map[h.id].misses += 1;
+      map[h.id].maxMs = Math.max(map[h.id].maxMs, h.ms);
+      map[h.id].totalMs += h.ms;
+      map[h.id].count += 1;
+    });
+
+    const reviewItems = Object.values(map)
+      .filter((r) => r.misses > 0 || r.maxMs >= 1500)
+      .sort((a, b) => (b.misses - a.misses) || (b.maxMs - a.maxMs))
+      .slice(0, 12);
+
+    session.reviewIds = reviewItems.map((r) => r.id);
+
+    $('#sum-review-count').textContent = `${reviewItems.length} 个`;
+    const listEl = $('#sum-review-list');
+    const retryWeakBtn = $('#btn-retry-weak');
+
+    if (reviewItems.length === 0) {
+      listEl.innerHTML = `<div class="review-empty">✨ 全对且反应飞快，没有需要巩固的假名！</div>`;
+      retryWeakBtn.hidden = true;
+    } else {
+      retryWeakBtn.hidden = false;
+      listEl.innerHTML = reviewItems
+        .map((r) => {
+          const k = byId[r.id];
+          const avgK = Math.round(r.totalMs / r.count);
+          const badge =
+            r.misses > 0
+              ? `<span class="review-badge miss">错 ${r.misses} 次</span>`
+              : `<span class="review-badge slow">${fmtMs(avgK)}</span>`;
+          return `
+            <div class="review-item">
+              <div class="review-kana">${k.hira} <span style="opacity:.5;font-size:20px">${k.kata}</span></div>
+              <div class="review-meta">
+                <span class="review-romaji">${k.romaji}</span>
+                <span class="review-pair">平均 ${fmtMs(avgK)}</span>
+              </div>
+              ${badge}
+              <button type="button" class="review-speak-btn" data-speak="${k.id}" aria-label="朗读 ${k.hira}">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+              </button>
+            </div>
+          `;
+        })
+        .join('');
+
+      listEl.querySelectorAll('[data-speak]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          ensureAudioCtx();
+          speakKana(byId[btn.dataset.speak]);
+        });
+      });
+    }
+
+    switchView('summary');
+  }
+
+  // ===== Chart View Rendering =====
+  function renderChart() {
+    const grid = $('#kana-chart-grid');
+    const groupRows = rows.filter((r) => r.group === chartState.group);
+
+    grid.innerHTML = groupRows
+      .map((r) => {
+        const colsClass = r.slots.length === 3 ? 'cols-3' : 'cols-5';
+        const cells = r.slots
+          .map((id) => {
+            if (!id) return `<div class="chart-cell-empty"></div>`;
+            const item = byId[id];
+            const lvl = getMasteryLevel(id);
+            const s = kanaStats[id];
+            const avgText = s && s.attempts > 0 ? fmtMs(Math.round(s.totalMs / s.attempts)) : '';
+            const isSelected = chartState.selectedId === id;
+
+            let kanaHtml = '';
+            const yoonCls = item.group === 'yoon' ? 'yoon-txt' : '';
+            if (chartState.script === 'hira') {
+              kanaHtml = `<span class="cell-kana ${yoonCls}">${item.hira}</span>`;
+            } else if (chartState.script === 'kata') {
+              kanaHtml = `<span class="cell-kana ${yoonCls}">${item.kata}</span>`;
+            } else {
+              kanaHtml = `<span class="cell-kana both"><span>${item.hira}</span><span class="sub-kata">${item.kata}</span></span>`;
+            }
+
+            return `
+              <button type="button" class="chart-cell lvl-${lvl} ${isSelected ? 'selected' : ''}" data-id="${id}">
+                ${kanaHtml}
+                <span class="cell-romaji">${item.romaji.split(' ')[0]}</span>
+                ${avgText ? `<span class="cell-ms">${avgText}</span>` : ''}
+              </button>
+            `;
+          })
+          .join('');
+        return `<div class="chart-row ${colsClass}">${cells}</div>`;
+      })
+      .join('');
+  }
+
+  function updateChartSelection() {
+    $$('#kana-chart-grid .chart-cell').forEach((cell) => {
+      cell.classList.toggle('selected', cell.dataset.id === chartState.selectedId);
+    });
+  }
+
+  function renderChartDetail(item) {
+    const bar = $('#chart-detail-bar');
+    bar.hidden = false;
+    $('#detail-hira').textContent = item.hira;
+    $('#detail-kata').textContent = item.kata;
+    $('#detail-romaji').textContent = item.romaji;
+    $('#detail-note').textContent = item.note || '';
+
+    const s = kanaStats[item.id];
+    if (!s || s.attempts === 0) {
+      $('#detail-stats').textContent = '尚未练习 · 点击右侧按钮重听发音';
+    } else {
+      const acc = Math.round((s.correct / s.attempts) * 100);
+      const avg = Math.round(s.totalMs / s.attempts);
+      $('#detail-stats').textContent = `已练 ${s.attempts} 次 · 准确率 ${acc}% · 平均 ${fmtMs(avg)}`;
+    }
+  }
+
+  // ===== Utilities =====
+  function shuffle(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  function fmtMs(ms) {
+    return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`;
+  }
+
+  function pulseAudioRing(active) {
+    const ring = $('#audio-ring');
+    if (ring) ring.classList.toggle('speaking', !!active);
+  }
+
+  function retriggerAnimation(el, cls = null) {
+    if (cls) {
+      el.classList.remove(cls);
+      void el.offsetWidth;
+      el.classList.add(cls);
+    } else {
+      el.style.animation = 'none';
+      void el.offsetWidth;
+      el.style.animation = '';
+    }
+  }
+})();

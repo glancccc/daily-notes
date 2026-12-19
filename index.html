@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f5f6f7" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#14161a" media="(prefers-color-scheme: dark)" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="笔记" />
+  <title>笔记</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@500;700;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- ========== VIEW: HOME / SETUP ========== -->
+    <section id="view-home" class="view active" aria-label="训练设置">
+      <header class="top-header">
+        <div class="brand" id="brand-boss-trigger" role="button" tabindex="0" title="点击切换伪装笔记">
+          <div class="brand-mark" id="brand-mark" aria-hidden="true">≡</div>
+          <div class="brand-text">
+            <h1 id="home-title">笔记</h1>
+            <p class="subtitle" id="home-subtitle">日常记录与待办（点标题隐蔽）</p>
+          </div>
+        </div>
+        <button id="btn-theme" class="icon-btn" type="button" aria-label="切换深浅色主题" title="切换主题">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+      </header>
+
+      <div class="scroll-body">
+        <!-- Quick Today Stats Strip -->
+        <div class="stats-strip" role="region" aria-label="今日战绩">
+          <div class="stat-pill">
+            <span class="stat-val" id="home-today-count">0</span>
+            <span class="stat-lbl">今日题数</span>
+          </div>
+          <div class="stat-divider"></div>
+          <div class="stat-pill">
+            <span class="stat-val" id="home-today-acc">--</span>
+            <span class="stat-lbl">准确率</span>
+          </div>
+          <div class="stat-divider"></div>
+          <div class="stat-pill">
+            <span class="stat-val" id="home-avg-ms">--</span>
+            <span class="stat-lbl">平均反应</span>
+          </div>
+        </div>
+
+        <!-- Card: Script & Mode -->
+        <div class="config-card">
+          <div class="config-block">
+            <div class="config-label">假名类型</div>
+            <div class="segmented" data-setting="script" role="radiogroup" aria-label="假名类型">
+              <button type="button" class="seg-btn" data-value="hira">平假名 <span class="seg-kana">あ</span></button>
+              <button type="button" class="seg-btn" data-value="kata">片假名 <span class="seg-kana">ア</span></button>
+              <button type="button" class="seg-btn" data-value="mixed">混合 <span class="seg-kana">あア</span></button>
+            </div>
+          </div>
+
+          <div class="config-block">
+            <div class="config-label">训练方式</div>
+            <div class="mode-grid" data-setting="mode" role="radiogroup" aria-label="训练方式">
+              <button type="button" class="mode-card" data-value="visual">
+                <span class="mode-icon">目</span>
+                <span class="mode-title">看字选音</span>
+                <span class="mode-desc">假名 → 罗马音</span>
+              </button>
+              <button type="button" class="mode-card" data-value="listen">
+                <span class="mode-icon">耳</span>
+                <span class="mode-title">听音选字</span>
+                <span class="mode-desc">发音 → 假名</span>
+              </button>
+              <button type="button" class="mode-card" data-value="pair">
+                <span class="mode-icon">対</span>
+                <span class="mode-title">平片互配</span>
+                <span class="mode-desc">あ ↔ ア 互认</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card: Scope -->
+        <div class="config-card">
+          <div class="config-block">
+            <div class="config-label-row">
+              <span class="config-label">练习范围</span>
+              <span class="pool-badge" id="pool-count-badge">46 个假名</span>
+            </div>
+            <div class="chip-grid" id="scope-chips">
+              <button type="button" class="chip" data-scope="seion">清音 <small>46</small></button>
+              <button type="button" class="chip" data-scope="dakuon">浊音・半浊音 <small>25</small></button>
+              <button type="button" class="chip" data-scope="yoon">拗音 <small>33</small></button>
+              <button type="button" class="chip chip-accent" data-preset="confusable">易混精选</button>
+              <button type="button" class="chip chip-warn" data-preset="weak">薄弱项 <small id="weak-count-label">0</small></button>
+            </div>
+          </div>
+
+          <div class="config-block">
+            <button type="button" id="btn-toggle-rows" class="row-toggle-btn" aria-expanded="false">
+              <span>按行精细筛选</span>
+              <span class="row-toggle-meta" id="row-filter-summary">全部行</span>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div id="row-picker-panel" class="row-picker-panel" hidden>
+              <div class="row-picker-actions">
+                <button type="button" id="btn-rows-all" class="mini-link">全选当前组</button>
+                <button type="button" id="btn-rows-none" class="mini-link">清空</button>
+              </div>
+              <div id="row-chips" class="row-chips"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card: Session & Options -->
+        <div class="config-card">
+          <div class="config-block">
+            <div class="config-label">模式节奏</div>
+            <div class="segmented seg-4" data-setting="length" role="radiogroup" aria-label="模式节奏">
+              <button type="button" class="seg-btn" data-value="30s">30秒</button>
+              <button type="button" class="seg-btn" data-value="60s">60秒</button>
+              <button type="button" class="seg-btn" data-value="20q">20题</button>
+              <button type="button" class="seg-btn" data-value="endless">无尽</button>
+            </div>
+          </div>
+
+          <div class="toggle-list">
+            <label class="toggle-row">
+              <div>
+                <span class="toggle-title">隐蔽伪装（摸鱼模式）</span>
+                <span class="toggle-desc">办公备忘录风格・小字号・默认静音・老板键</span>
+              </div>
+              <input type="checkbox" id="opt-stealth" checked />
+              <span class="switch" aria-hidden="true"></span>
+            </label>
+            <label class="toggle-row">
+              <div>
+                <span class="toggle-title">易混干扰项</span>
+                <span class="toggle-desc">优先放入形似 / 音近假名 (如 シ/ツ/ソ/ン)</span>
+              </div>
+              <input type="checkbox" id="opt-smart" checked />
+              <span class="switch" aria-hidden="true"></span>
+            </label>
+            <label class="toggle-row">
+              <div>
+                <span class="toggle-title">极速连刷</span>
+                <span class="toggle-desc">缩短答对切题间隔 (150ms)，冲刺模式更爽</span>
+              </div>
+              <input type="checkbox" id="opt-rapid" />
+              <span class="switch" aria-hidden="true"></span>
+            </label>
+            <label class="toggle-row">
+              <div>
+                <span class="toggle-title">随机字体</span>
+                <span class="toggle-desc">在黑体与明朝体间切换，防止只认一种字形</span>
+              </div>
+              <input type="checkbox" id="opt-randfont" />
+              <span class="switch" aria-hidden="true"></span>
+            </label>
+            <label class="toggle-row">
+              <div>
+                <span class="toggle-title">自动朗读发音</span>
+                <span class="toggle-desc">看字选音时，答完自动朗读巩固听感</span>
+              </div>
+              <input type="checkbox" id="opt-autospeak" checked />
+              <span class="switch" aria-hidden="true"></span>
+            </label>
+            <label class="toggle-row">
+              <div>
+                <span class="toggle-title">按键音效与震动</span>
+                <span class="toggle-desc">轻柔提示音与触感反馈</span>
+              </div>
+              <input type="checkbox" id="opt-sfx" checked />
+              <span class="switch" aria-hidden="true"></span>
+            </label>
+          </div>
+        </div>
+
+        <p class="voice-hint" id="voice-status-hint" hidden></p>
+      </div>
+
+      <div class="home-cta-bar">
+        <button id="btn-start" class="btn-primary" type="button">
+          开始训练
+        </button>
+      </div>
+
+      <nav class="bottom-nav" aria-label="主导航">
+        <button type="button" class="nav-btn active" data-nav="home">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span class="nav-lbl-home">记录</span>
+        </button>
+        <button type="button" class="nav-btn" data-nav="chart">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span class="nav-lbl-chart">索引</span>
+        </button>
+      </nav>
+    </section>
+
+    <!-- ========== VIEW: QUIZ ========== -->
+    <section id="view-quiz" class="view" aria-label="训练进行中">
+      <header class="quiz-header">
+        <button id="btn-quiz-exit" class="icon-btn" type="button" aria-label="退出训练">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+
+        <div class="quiz-progress-pill" id="quiz-progress-pill">
+          <span id="quiz-counter">0 / 20</span>
+        </div>
+
+        <div class="quiz-header-right">
+          <div class="streak-badge" id="streak-badge" hidden>
+            <span class="streak-fire" id="streak-icon">×</span>
+            <span id="streak-count">0</span>
+          </div>
+          <button id="btn-boss-key" class="icon-btn" type="button" aria-label="切换备忘录伪装" title="老板键">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          </button>
+          <button id="btn-quiz-sound" class="icon-btn" type="button" aria-label="开关声音">
+            <svg class="icon-vol-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+            <svg class="icon-vol-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="progress-track" aria-hidden="true">
+        <div class="progress-fill" id="quiz-progress-bar"></div>
+      </div>
+
+      <main class="quiz-main">
+        <div class="prompt-card" id="prompt-card">
+          <div class="prompt-meta">
+            <span class="prompt-tag" id="prompt-tag">片假名</span>
+            <span class="prompt-timer" id="prompt-timer">0.0s</span>
+          </div>
+
+          <!-- Visual / Pair Prompt -->
+          <div class="prompt-visual" id="prompt-visual">
+            <span id="prompt-char" class="prompt-char">あ</span>
+          </div>
+
+          <!-- Listening Prompt -->
+          <button type="button" class="prompt-audio" id="prompt-audio" hidden aria-label="重听发音">
+            <div class="audio-ring" id="audio-ring">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+            </div>
+            <span class="audio-caption" id="audio-caption">点击重听发音</span>
+            <span class="tts-fallback-note" id="tts-fallback-note" hidden>当前环境可能不支持日语发音，请检查静音键或切换浏览器</span>
+          </button>
+
+          <button type="button" class="prompt-speak-mini" id="btn-prompt-speak" aria-label="朗读当前假名">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+            <span>发音</span>
+          </button>
+        </div>
+
+        <div class="feedback-line" id="feedback-line" aria-live="polite">
+          <span class="feedback-text" id="feedback-text">选择正确的读音</span>
+        </div>
+
+        <div class="choices-grid" id="choices-grid" role="group" aria-label="答案选项">
+          <button type="button" class="choice-btn" data-index="0"></button>
+          <button type="button" class="choice-btn" data-index="1"></button>
+          <button type="button" class="choice-btn" data-index="2"></button>
+          <button type="button" class="choice-btn" data-index="3"></button>
+        </div>
+      </main>
+    </section>
+
+    <!-- ========== VIEW: SUMMARY ========== -->
+    <section id="view-summary" class="view" aria-label="训练结算">
+      <header class="top-header compact">
+        <div class="brand-text">
+          <h2>训练完成</h2>
+          <p class="subtitle" id="summary-subtitle">本次战绩汇总</p>
+        </div>
+        <button id="btn-summary-home" class="icon-btn" type="button" aria-label="返回首页">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </header>
+
+      <div class="scroll-body">
+        <div class="summary-hero">
+          <div class="summary-score-ring">
+            <span class="summary-acc-val" id="sum-acc">95%</span>
+            <span class="summary-acc-lbl">准确率</span>
+          </div>
+          <div class="summary-grade" id="sum-grade">反应超快！</div>
+        </div>
+
+        <div class="summary-metrics">
+          <div class="metric-card">
+            <span class="metric-val" id="sum-count">20</span>
+            <span class="metric-lbl">答题数</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-val" id="sum-avg-ms">620ms</span>
+            <span class="metric-lbl">平均反应</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-val" id="sum-fast-ms">380ms</span>
+            <span class="metric-lbl">最快反应</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-val" id="sum-streak">12</span>
+            <span class="metric-lbl">最高连击</span>
+          </div>
+          <div class="metric-card metric-wide">
+            <span class="metric-val" id="sum-reflex">0%</span>
+            <span class="metric-lbl">瞬反占比 (&lt;650ms)</span>
+          </div>
+        </div>
+
+        <div class="config-card" id="sum-mistakes-card">
+          <div class="config-label-row">
+            <span class="config-label" id="sum-review-title">待巩固假名（错题 / 偏慢）</span>
+            <span class="pool-badge" id="sum-review-count">0 个</span>
+          </div>
+          <div class="review-list" id="sum-review-list"></div>
+        </div>
+      </div>
+
+      <div class="summary-actions">
+        <button id="btn-retry-weak" class="btn-secondary" type="button" hidden>再练错题</button>
+        <button id="btn-retry-all" class="btn-primary" type="button">再来一轮</button>
+      </div>
+    </section>
+
+    <!-- ========== VIEW: CHART / MASTERY ========== -->
+    <section id="view-chart" class="view" aria-label="假名图谱与掌握度">
+      <header class="top-header">
+        <div class="brand-text" id="chart-boss-trigger" role="button" tabindex="0">
+          <h2 id="chart-title">索引表</h2>
+          <p class="subtitle" id="chart-subtitle">点单元格查看详情</p>
+        </div>
+        <button id="btn-reset-stats" class="text-danger-btn" type="button">清空记录</button>
+      </header>
+
+      <div class="chart-controls">
+        <div class="segmented seg-3" id="chart-script-seg">
+          <button type="button" class="seg-btn active" data-value="hira">平假名</button>
+          <button type="button" class="seg-btn" data-value="kata">片假名</button>
+          <button type="button" class="seg-btn" data-value="both">双对照</button>
+        </div>
+        <div class="segmented seg-3" id="chart-group-seg">
+          <button type="button" class="seg-btn active" data-value="seion">清音</button>
+          <button type="button" class="seg-btn" data-value="dakuon">浊音</button>
+          <button type="button" class="seg-btn" data-value="yoon">拗音</button>
+        </div>
+      </div>
+
+      <div class="scroll-body chart-scroll">
+        <div class="mastery-summary-bar">
+          <div class="legend">
+            <span class="lg-item"><i class="dot dot-none"></i>未练</span>
+            <span class="lg-item"><i class="dot dot-weak"></i>薄弱</span>
+            <span class="lg-item"><i class="dot dot-mid"></i>练习中</span>
+            <span class="lg-item"><i class="dot dot-good"></i>熟练</span>
+          </div>
+          <div class="chart-tools-actions">
+            <button type="button" id="btn-open-backup" class="mini-pill-btn subtle">备份</button>
+            <button type="button" id="btn-drill-weak-chart" class="mini-pill-btn">强化薄弱</button>
+          </div>
+        </div>
+
+        <div id="kana-chart-grid" class="kana-chart-grid"></div>
+      </div>
+
+      <!-- Selected Kana Detail Drawer -->
+      <div id="chart-detail-bar" class="chart-detail-bar" hidden>
+        <div class="detail-kana-pair">
+          <span class="detail-hira" id="detail-hira">あ</span>
+          <span class="detail-kata" id="detail-kata">ア</span>
+        </div>
+        <div class="detail-info">
+          <div class="detail-romaji-row">
+            <strong id="detail-romaji">a</strong>
+            <span class="detail-note" id="detail-note"></span>
+          </div>
+          <div class="detail-stats" id="detail-stats">尚未练习</div>
+        </div>
+        <button type="button" class="detail-speak-btn" id="detail-speak-btn" aria-label="朗读">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+        </button>
+      </div>
+
+      <nav class="bottom-nav" aria-label="主导航">
+        <button type="button" class="nav-btn" data-nav="home">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span class="nav-lbl-home">记录</span>
+        </button>
+        <button type="button" class="nav-btn active" data-nav="chart">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span class="nav-lbl-chart">索引</span>
+        </button>
+      </nav>
+    </section>
+
+    <!-- ========== BOSS KEY: FAKE WORK MEMO OVERLAY ========== -->
+    <div id="boss-overlay" class="boss-overlay" hidden aria-label="工作备忘录">
+      <header class="boss-header">
+        <button type="button" id="btn-boss-back" class="boss-back-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>备忘录</span>
+        </button>
+        <span class="boss-date" id="boss-date">2026-12-19 15:00</span>
+        <span class="boss-more">•••</span>
+      </header>
+      <div class="boss-body">
+        <h3 class="boss-note-title">本周进度同步 &amp; 待办清单</h3>
+        <p class="boss-note-meta">项目：日常迭代 · 状态：跟进中</p>
+        <div class="boss-checklist">
+          <label class="boss-check"><input type="checkbox" checked /><span>整理上周接口联调问题清单，同步给后端确认</span></label>
+          <label class="boss-check"><input type="checkbox" checked /><span>核对表格字段映射与异常状态码文案</span></label>
+          <label class="boss-check"><input type="checkbox" /><span>跟进测试环境回归用例（重点：弱网与超时提示）</span></label>
+          <label class="boss-check"><input type="checkbox" /><span>汇总下周排期资源，周会前更新文档</span></label>
+          <label class="boss-check"><input type="checkbox" /><span>复盘上月工单耗时，标记重复出现的问题</span></label>
+        </div>
+        <div class="boss-divider"></div>
+        <div class="boss-paragraph-title">会议纪要补充</div>
+        <p class="boss-paragraph">1. 优先保证主流程稳定，非阻塞优化项统一排入下一迭代。<br/>2. 文档版本需在今日下班前统一归档，避免多份副本混淆。<br/>3. 如有字段变更，请在群内提前同步调用方并预留兼容性检查时间。</p>
+        <p class="boss-paragraph muted">最后更新于今天 · 仅本地保存</p>
+      </div>
+    </div>
+
+    <!-- Backup Modal -->
+    <div id="backup-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="backup-modal-title">
+      <div class="modal-sheet">
+        <div class="modal-head">
+          <h3 id="backup-modal-title">进度备份与恢复</h3>
+          <button type="button" id="btn-close-backup" class="icon-btn" aria-label="关闭弹窗">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <p class="modal-desc">导出为 JSON 文本即可保存到备忘录或换机恢复（离线单文件推荐定期备份）。</p>
+        <textarea id="backup-textarea" class="backup-textarea" rows="5" placeholder="点击「生成并复制」导出进度，或将之前的备份 JSON 粘贴到这里后点击「导入恢复」。"></textarea>
+        <div class="modal-actions">
+          <button type="button" id="btn-export-backup" class="btn-secondary">生成并复制</button>
+          <button type="button" id="btn-import-backup" class="btn-primary">导入恢复</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
