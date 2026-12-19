@@ -1156,6 +1156,7 @@
 
     if (session.mode === 'listen') {
       visualWrap.hidden = true;
+      promptChar.textContent = '';
       audioBtn.hidden = false;
       miniSpeak.hidden = true;
       ttsNote.hidden = !(muted || ttsMissing || !('speechSynthesis' in window));
