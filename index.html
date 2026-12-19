@@ -213,6 +213,14 @@
             </label>
             <label class="toggle-row">
               <div>
+                <span class="toggle-title">听音选错停顿复听</span>
+                <span class="toggle-desc">听音模式选错后停下，可点各选项听发音对比</span>
+              </div>
+              <input type="checkbox" id="opt-listen-pause" />
+              <span class="switch" aria-hidden="true"></span>
+            </label>
+            <label class="toggle-row">
+              <div>
                 <span class="toggle-title">自动朗读发音</span>
                 <span class="toggle-desc">看字选音时，答完自动朗读巩固听感</span>
               </div>
@@ -319,6 +327,10 @@
           <button type="button" class="choice-btn" data-index="2"></button>
           <button type="button" class="choice-btn" data-index="3"></button>
         </div>
+
+        <button type="button" id="btn-next-question" class="btn-primary btn-next-question" hidden>
+          下一题 →
+        </button>
       </main>
     </section>
 

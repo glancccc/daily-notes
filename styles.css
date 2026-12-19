@@ -1150,6 +1150,30 @@ button:focus-visible {
   opacity: 0.42;
 }
 
+.choice-btn.inspectable {
+  cursor: pointer;
+}
+
+.choice-btn.inspectable.dimmed {
+  opacity: 0.72;
+}
+
+.choice-btn.inspectable:active {
+  transform: translateY(1px) scale(0.97);
+}
+
+.choice-btn.is-playing {
+  outline: 2.5px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.btn-next-question {
+  height: 48px;
+  border-radius: 14px;
+  font-size: 15px;
+  flex-shrink: 0;
+}
+
 .choice-sub {
   font-size: 11px;
   font-weight: 600;
@@ -1923,6 +1947,8 @@ button:focus-visible {
 }
 
 [data-stealth="on"] .choice-btn.dimmed { opacity: 0.55; }
+[data-stealth="on"] .choice-btn.inspectable.dimmed { opacity: 0.78; }
+[data-stealth="on"] .btn-next-question { height: 42px; border-radius: 10px; font-size: 14px; }
 [data-stealth="on"] .feedback-text { font-size: 11.5px; font-weight: 600; }
 
 [data-stealth="on"] .streak-badge {

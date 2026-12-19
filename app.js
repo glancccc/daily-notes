@@ -33,6 +33,7 @@
     smart: true,
     rapid: false,
     randfont: false,
+    listenPause: false,
     autospeak: false,
     sfx: false,
   };
@@ -155,10 +156,10 @@
       const now = new Date();
       $('#boss-date').textContent = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-      if (session && !session.finished && session.isTimed) {
+      if (session && !session.finished && session.isTimed && !session.awaitingManualNext) {
         bossPausedRemainingMs = Math.max(0, session.endTime - performance.now());
       }
-    } else if (session && !session.finished && session.isTimed && bossPausedRemainingMs > 0) {
+    } else if (session && !session.finished && session.isTimed && !session.awaitingManualNext && bossPausedRemainingMs > 0) {
       session.endTime = performance.now() + bossPausedRemainingMs;
       bossPausedRemainingMs = 0;
     }
@@ -521,6 +522,7 @@
     $('#opt-smart').checked = settings.smart;
     $('#opt-rapid').checked = settings.rapid;
     $('#opt-randfont').checked = settings.randfont;
+    $('#opt-listen-pause').checked = !!settings.listenPause;
     $('#opt-autospeak').checked = settings.autospeak;
     $('#opt-sfx').checked = settings.sfx;
 
@@ -768,6 +770,10 @@
       settings.randfont = e.target.checked;
       saveSettings();
     });
+    $('#opt-listen-pause').addEventListener('change', (e) => {
+      settings.listenPause = e.target.checked;
+      saveSettings();
+    });
     $('#opt-autospeak').addEventListener('change', (e) => {
       settings.autospeak = e.target.checked;
       saveSettings();
@@ -828,26 +834,32 @@
       }
     });
 
-    // Tap prompt card to skip wait after answering wrong
+    // Tap prompt card to skip wait after answering wrong (only when not in manual review mode)
     $('#prompt-card').addEventListener('click', (e) => {
       if (e.target.closest('#btn-prompt-speak') || e.target.closest('#prompt-audio')) return;
-      if (session && session.locked && session.canSkip && !session.finished) {
-        if (session.nextTimeout) {
-          clearTimeout(session.nextTimeout);
-          session.nextTimeout = null;
-        }
-        const reachedLimit = !session.isTimed && session.totalQuestions > 0 && session.history.length >= session.totalQuestions;
-        if (reachedLimit) finishQuiz();
-        else nextQuestion();
+      if (session && session.locked && session.canSkip && !session.awaitingManualNext && !session.finished) {
+        advanceAfterAnswer();
       }
     });
 
-    // Use pointerdown for zero-lift-delay mobile response
+    $('#btn-next-question').addEventListener('click', () => {
+      if (session && session.awaitingManualNext && !session.finished) {
+        ensureAudioCtx();
+        advanceAfterAnswer();
+      }
+    });
+
+    // Use pointerdown for zero-lift-delay mobile response; allow tapping options to hear sound during listen-pause review
     $$('.choice-btn').forEach((btn) => {
       btn.addEventListener('pointerdown', (e) => {
         if (e.button !== undefined && e.button !== 0) return;
         e.preventDefault();
-        handleAnswer(Number(btn.dataset.index));
+        const idx = Number(btn.dataset.index);
+        if (session && session.awaitingManualNext && !session.finished && session.current) {
+          inspectOptionAudio(idx, btn);
+          return;
+        }
+        handleAnswer(idx);
       });
     });
 
@@ -1080,10 +1092,19 @@
       }
       if (views.quiz.classList.contains('active') && session && !session.finished) {
         if (['1', '2', '3', '4'].includes(e.key)) {
-          handleAnswer(Number(e.key) - 1);
+          const idx = Number(e.key) - 1;
+          if (session.awaitingManualNext) {
+            const btn = $$('.choice-btn')[idx];
+            if (btn) inspectOptionAudio(idx, btn);
+          } else {
+            handleAnswer(idx);
+          }
+        } else if (e.key === 'Enter' && session.awaitingManualNext) {
+          e.preventDefault();
+          advanceAfterAnswer();
         } else if (e.key === ' ' || e.key.toLowerCase() === 'r') {
           e.preventDefault();
-          if (session.current) speakKana(session.current.item, pulseAudioRing);
+          if (session.current) speakKana(session.current.item, pulseAudioRing, null, true);
         } else if (e.key === 'Escape') {
           $('#btn-quiz-exit').click();
         }
@@ -1123,6 +1144,8 @@
       lastItemId: null,
       locked: false,
       canSkip: false,
+      awaitingManualNext: false,
+      pausedRemainingMs: 0,
       finished: false,
       current: null,
       questionStartMs: 0,
@@ -1151,7 +1174,7 @@
   }
 
   function updateTimers() {
-    if (!session || session.finished || bossActive) return;
+    if (!session || session.finished || bossActive || session.awaitingManualNext) return;
     const now = performance.now();
 
     if (!session.locked) {
@@ -1324,8 +1347,10 @@
     };
     session.locked = false;
     session.canSkip = false;
+    session.awaitingManualNext = false;
     session.awaitingAudioStart = isListen && !muted && !ttsMissing;
     session.questionStartMs = performance.now();
+    $('#btn-next-question').hidden = true;
 
     // Update Header Progress
     if (!session.isTimed) {
@@ -1601,20 +1626,81 @@
       speakKana(item);
     }
 
-    // Schedule next question or finish (rapid mode tightens correct transition)
+    // Schedule next question or pause for manual listen-and-compare review
+    const reachedLimit = !session.isTimed && session.totalQuestions > 0 && session.history.length >= session.totalQuestions;
+    const pauseForReview = isListen && !isCorrect && !!settings.listenPause;
+
+    if (pauseForReview) {
+      session.awaitingManualNext = true;
+      session.canSkip = false;
+      if (session.isTimed) {
+        session.pausedRemainingMs = Math.max(0, session.endTime - performance.now());
+      }
+      card.classList.remove('can-skip');
+      btns.forEach((b) => {
+        b.disabled = false;
+        b.classList.add('inspectable');
+      });
+      const nextBtn = $('#btn-next-question');
+      nextBtn.textContent = reachedLimit ? '查看结算' : '下一题 →';
+      nextBtn.hidden = false;
+      // Show speaker button on revealed card so user can replay target sound too
+      $('#btn-prompt-speak').hidden = false;
+      feedback.textContent += ' · 点各选项对比听音';
+      return;
+    }
+
     const delayMs = isCorrect
       ? (settings.rapid ? 150 : (isPhrase ? 520 : 340))
       : (settings.rapid ? 900 : (isPhrase ? 1280 : 1080));
-    const reachedLimit = !session.isTimed && session.totalQuestions > 0 && session.history.length >= session.totalQuestions;
 
     session.nextTimeout = setTimeout(() => {
       if (!session || session.finished) return;
-      if (reachedLimit) {
-        finishQuiz();
-      } else {
-        nextQuestion();
-      }
+      advanceAfterAnswer();
     }, delayMs);
+  }
+
+  function advanceAfterAnswer() {
+    if (!session || session.finished) return;
+    if (session.nextTimeout) {
+      clearTimeout(session.nextTimeout);
+      session.nextTimeout = null;
+    }
+    if (session.awaitingManualNext && session.isTimed && session.pausedRemainingMs > 0) {
+      session.endTime = performance.now() + session.pausedRemainingMs;
+      session.pausedRemainingMs = 0;
+    }
+    session.awaitingManualNext = false;
+    $('#btn-next-question').hidden = true;
+    const reachedLimit = !session.isTimed && session.totalQuestions > 0 && session.history.length >= session.totalQuestions;
+    if (reachedLimit) {
+      finishQuiz();
+    } else {
+      nextQuestion();
+    }
+  }
+
+  function inspectOptionAudio(idx, btn) {
+    if (!session || !session.current) return;
+    const opt = session.current.options[idx];
+    if (!opt) return;
+    ensureAudioCtx();
+    $$('.choice-btn').forEach((b) => b.classList.remove('is-playing'));
+    btn.classList.add('is-playing');
+    setTimeout(() => btn.classList.remove('is-playing'), 650);
+
+    const feedback = $('#feedback-text');
+    const isPhrase = session.kind === 'phrase';
+    const isCorrectOpt = idx === session.current.correctIndex;
+    feedback.className = `feedback-text ${isCorrectOpt ? 'ok' : 'bad'}`;
+    if (isPhrase) {
+      feedback.textContent = `试听：${opt.text} = ${opt.romaji}（${opt.meaning}）`;
+    } else {
+      const ch = opt[session.current.answerScript] || opt.hira;
+      feedback.textContent = `试听：${ch}（${opt.hira}/${opt.kata}）= ${opt.romaji.split(' ')[0]}${isCorrectOpt ? ' ✓ 正确' : ''}`;
+    }
+
+    speakKana(opt, null, null, true);
   }
 
   function finishQuiz() {
