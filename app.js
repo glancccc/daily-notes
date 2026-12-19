@@ -31,7 +31,8 @@
   settings = { ...DEFAULT_SETTINGS, ...settings };
   let kanaStats = loadJSON(STORAGE_KEYS.stats, {});
   let dailyStats = loadDailyStats();
-  let muted = !!settings.stealth;
+  // Stealth mode stays quiet via autospeak=false & sfx=false; manual tap-to-speak always works
+  let muted = false;
   let bossActive = false;
   let bossPausedRemainingMs = 0;
 
@@ -44,6 +45,8 @@
   let session = null;
   let audioCtx = null;
   let jpVoice = null;
+  let activeUtterance = null;
+  let speechTimer = null;
   let speechPrimed = false;
   let ttsMissing = false;
   let toastTimer = null;
@@ -257,19 +260,36 @@
     el.hidden = false;
   }
 
-  function speakKana(item, onPulse, onStart) {
-    if (muted || !item || !('speechSynthesis' in window)) {
+  function speakKana(item, onPulse, onStart, force = false) {
+    if (!item || !('speechSynthesis' in window)) {
+      if (force) showToast('当前浏览器不支持语音朗读');
       if (onStart) onStart();
       return;
     }
+    if (muted && !force) {
+      if (onStart) onStart();
+      return;
+    }
+    if (force && muted) {
+      muted = false;
+      $('#btn-quiz-sound').classList.remove('muted');
+    }
+
     try {
-      window.speechSynthesis.cancel();
-      const text = item.hira;
-      const utter = new SpeechSynthesisUtterance(text);
+      const synth = window.speechSynthesis;
+      if (speechTimer) {
+        clearTimeout(speechTimer);
+        speechTimer = null;
+      }
+
+      const utter = new SpeechSynthesisUtterance(item.hira);
       utter.lang = 'ja-JP';
       if (jpVoice) utter.voice = jpVoice;
-      utter.rate = 0.92;
+      utter.rate = 0.9;
       utter.pitch = 1.0;
+      utter.volume = 1.0;
+      // Keep reference to prevent WebKit/iOS GC dropping the utterance mid-playback
+      activeUtterance = utter;
 
       let started = false;
       const notifyStart = () => {
@@ -286,18 +306,43 @@
 
       if (onPulse) {
         onPulse(true);
-        utter.onend = () => onPulse(false);
+        utter.onend = () => {
+          activeUtterance = null;
+          onPulse(false);
+        };
         utter.onerror = () => {
+          activeUtterance = null;
           notifyStart();
           onPulse(false);
         };
-        setTimeout(() => onPulse(false), 1200);
+        setTimeout(() => onPulse(false), 1400);
       } else {
-        utter.onerror = notifyStart;
+        utter.onend = () => { activeUtterance = null; };
+        utter.onerror = () => {
+          activeUtterance = null;
+          notifyStart();
+        };
       }
 
-      window.speechSynthesis.speak(utter);
-      if (onStart) setTimeout(notifyStart, 420);
+      // iOS Safari workaround: only cancel when actually active, and avoid sync cancel+speak drop
+      const isBusy = synth.speaking || synth.pending;
+      if (isBusy) {
+        synth.cancel();
+        speechTimer = setTimeout(() => {
+          speechTimer = null;
+          try {
+            if (synth.paused) synth.resume();
+            synth.speak(utter);
+          } catch {
+            notifyStart();
+          }
+        }, 40);
+      } else {
+        if (synth.paused) synth.resume();
+        synth.speak(utter);
+      }
+
+      if (onStart) setTimeout(notifyStart, 450);
     } catch {
       if (onPulse) onPulse(false);
       if (onStart) onStart();
@@ -580,10 +625,7 @@
       if (settings.stealth) {
         settings.autospeak = false;
         settings.sfx = false;
-        muted = true;
         if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-      } else {
-        muted = false;
       }
       saveSettings();
       applyStealthMode();
@@ -613,7 +655,12 @@
     // Start Quiz
     $('#btn-start').addEventListener('click', () => {
       ensureAudioCtx();
-      primeSpeech();
+      if (settings.mode === 'listen') {
+        muted = false;
+        $('#btn-quiz-sound').classList.remove('muted');
+      } else {
+        primeSpeech();
+      }
       startQuiz(getActivePool());
     });
 
@@ -637,13 +684,13 @@
 
     $('#prompt-audio').addEventListener('click', () => {
       if (session && session.current) {
-        speakKana(session.current.item, pulseAudioRing);
+        speakKana(session.current.item, pulseAudioRing, null, true);
       }
     });
 
     $('#btn-prompt-speak').addEventListener('click', () => {
       if (session && session.current) {
-        speakKana(session.current.item, pulseAudioRing);
+        speakKana(session.current.item, pulseAudioRing, null, true);
       }
     });
 
@@ -674,7 +721,12 @@
     $('#btn-summary-home').addEventListener('click', () => switchView('home'));
     $('#btn-retry-all').addEventListener('click', () => {
       ensureAudioCtx();
-      primeSpeech();
+      if (settings.mode === 'listen') {
+        muted = false;
+        $('#btn-quiz-sound').classList.remove('muted');
+      } else {
+        primeSpeech();
+      }
       let pool = getActivePool();
       if (pool.length === 0 && session && session.pool && session.pool.length > 0) {
         pool = session.pool;
@@ -684,7 +736,12 @@
     });
     $('#btn-retry-weak').addEventListener('click', () => {
       ensureAudioCtx();
-      primeSpeech();
+      if (settings.mode === 'listen') {
+        muted = false;
+        $('#btn-quiz-sound').classList.remove('muted');
+      } else {
+        primeSpeech();
+      }
       const weakIds = session?.reviewIds || [];
       const pool = weakIds.map((id) => byId[id]).filter(Boolean);
       if (pool.length > 0) startQuiz(pool);
@@ -717,7 +774,7 @@
       ensureAudioCtx();
       chartState.selectedId = cell.dataset.id;
       const item = byId[cell.dataset.id];
-      speakKana(item);
+      speakKana(item, null, null, true);
       updateChartSelection();
       renderChartDetail(item);
     });
@@ -725,7 +782,7 @@
     $('#detail-speak-btn').addEventListener('click', () => {
       if (chartState.selectedId) {
         ensureAudioCtx();
-        speakKana(byId[chartState.selectedId]);
+        speakKana(byId[chartState.selectedId], null, null, true);
       }
     });
 
@@ -1368,7 +1425,7 @@
       listEl.querySelectorAll('[data-speak]').forEach((btn) => {
         btn.addEventListener('click', () => {
           ensureAudioCtx();
-          speakKana(byId[btn.dataset.speak]);
+          speakKana(byId[btn.dataset.speak], null, null, true);
         });
       });
     }
