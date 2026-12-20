@@ -1626,9 +1626,9 @@
       speakKana(item);
     }
 
-    // Schedule next question or pause for manual listen-and-compare review
+    // Schedule next question or pause for manual listen-and-compare review (all modes)
     const reachedLimit = !session.isTimed && session.totalQuestions > 0 && session.history.length >= session.totalQuestions;
-    const pauseForReview = isListen && !isCorrect && !!settings.listenPause;
+    const pauseForReview = !isCorrect && !!settings.listenPause;
 
     if (pauseForReview) {
       session.awaitingManualNext = true;
@@ -1694,7 +1694,7 @@
     const isCorrectOpt = idx === session.current.correctIndex;
     feedback.className = `feedback-text ${isCorrectOpt ? 'ok' : 'bad'}`;
     if (isPhrase) {
-      feedback.textContent = `试听：${opt.text} = ${opt.romaji}（${opt.meaning}）`;
+      feedback.textContent = `试听：${opt.text} = ${opt.romaji}（${opt.meaning}）${isCorrectOpt ? ' ✓ 正确' : ''}`;
     } else {
       const ch = opt[session.current.answerScript] || opt.hira;
       feedback.textContent = `试听：${ch}（${opt.hira}/${opt.kata}）= ${opt.romaji.split(' ')[0]}${isCorrectOpt ? ' ✓ 正确' : ''}`;
