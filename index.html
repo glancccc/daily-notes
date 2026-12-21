@@ -416,16 +416,24 @@
           <button type="button" class="seg-btn" data-value="rule">规则</button>
           <button type="button" class="seg-btn" data-value="sent">短句</button>
         </div>
-        <div class="segmented seg-4" id="chart-group-seg">
+        <div class="segmented seg-5" id="jlpt-lvl-seg" hidden>
+          <button type="button" class="seg-btn active" data-value="N5">N5</button>
+          <button type="button" class="seg-btn" data-value="N4">N4</button>
+          <button type="button" class="seg-btn" data-value="N3">N3</button>
+          <button type="button" class="seg-btn" data-value="N2">N2</button>
+          <button type="button" class="seg-btn" data-value="N1">N1</button>
+        </div>
+        <div class="segmented seg-5" id="chart-group-seg">
           <button type="button" class="seg-btn active" data-value="seion">清音</button>
           <button type="button" class="seg-btn" data-value="dakuon">浊音</button>
           <button type="button" class="seg-btn" data-value="yoon">拗音</button>
           <button type="button" class="seg-btn" data-value="phrase">词句</button>
+          <button type="button" class="seg-btn" data-value="jlpt">N5-1</button>
         </div>
       </div>
 
       <div class="scroll-body chart-scroll">
-        <div class="mastery-summary-bar">
+        <div class="mastery-summary-bar" id="chart-mastery-bar">
           <div class="legend">
             <span class="lg-item"><i class="dot dot-none"></i>未练</span>
             <span class="lg-item"><i class="dot dot-weak"></i>薄弱</span>
@@ -438,8 +446,15 @@
           </div>
         </div>
 
+        <div id="jlpt-toolbar" class="jlpt-toolbar" hidden>
+          <input type="search" id="jlpt-search" class="jlpt-search" placeholder="搜索词 / 假名 / 中文..." />
+          <button type="button" id="btn-drill-jlpt" class="mini-pill-btn">练本级</button>
+        </div>
+
         <div id="kana-chart-grid" class="kana-chart-grid"></div>
         <div id="phrase-chart-list" class="phrase-chart-list" hidden></div>
+        <div id="jlpt-chart-list" class="phrase-chart-list" hidden></div>
+        <button type="button" id="btn-jlpt-more" class="btn-secondary jlpt-more-btn" hidden>加载更多</button>
       </div>
 
       <!-- Selected Kana Detail Drawer -->
@@ -525,6 +540,7 @@
   </div>
 
   <script src="./data.js"></script>
+  <script src="./jlpt/mini.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

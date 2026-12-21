@@ -8,7 +8,15 @@
     kata: '外来语',
     rule: '长音/促音/助词',
     sent: '实用短句',
+    N5: 'N5',
+    N4: 'N4',
+    N3: 'N3',
+    N2: 'N2',
+    N1: 'N1',
   };
+  const jlptCache = {};
+  const jlptMini = window.JLPT_MINI || {};
+  const jlptById = {};
 
   const STORAGE_KEYS = {
     settings: 'kana_trainer_settings_v1',
@@ -52,6 +60,9 @@
     script: 'hira',
     group: 'seion',
     phraseCat: 'all',
+    jlptLevel: 'N5',
+    jlptQuery: '',
+    jlptLimit: 40,
     selectedId: null,
   };
 
@@ -889,9 +900,9 @@
         primeSpeech();
       }
       const kind = session?.kind || settings.kind;
-      const lookup = kind === 'phrase' ? phraseById : byId;
+      const lookup = kind === 'phrase' ? (id) => phraseById[id] || jlptById[id] : (id) => byId[id];
       const weakIds = session?.reviewIds || [];
-      const pool = weakIds.map((id) => lookup[id]).filter(Boolean);
+      const pool = weakIds.map(lookup).filter(Boolean);
       if (pool.length > 0) startQuiz(pool, kind);
     });
 
@@ -927,6 +938,57 @@
         );
         renderChart();
       });
+    });
+
+    $$('#jlpt-lvl-seg .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        chartState.jlptLevel = btn.dataset.value;
+        chartState.jlptLimit = 40;
+        $$('#jlpt-lvl-seg .seg-btn').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        renderChart();
+      });
+    });
+
+    $('#jlpt-search').addEventListener('input', (e) => {
+      chartState.jlptQuery = e.target.value.trim().toLowerCase();
+      chartState.jlptLimit = 40;
+      renderJlptList();
+    });
+
+    $('#btn-jlpt-more').addEventListener('click', () => {
+      chartState.jlptLimit += 40;
+      renderJlptList();
+    });
+
+    $('#jlpt-chart-list').addEventListener('click', (e) => {
+      const ex = e.target.closest('.jlpt-ex');
+      if (ex && ex.dataset.speak) {
+        ensureAudioCtx();
+        speakKana(ex.dataset.speak, null, null, true);
+        return;
+      }
+      const head = e.target.closest('.jlpt-card-head');
+      if (head && head.dataset.speak) {
+        ensureAudioCtx();
+        speakKana(head.dataset.speak, null, null, true);
+      }
+    });
+
+    $('#btn-drill-jlpt').addEventListener('click', async () => {
+      ensureAudioCtx();
+      const lvl = chartState.jlptLevel;
+      const items = await loadJlptLevel(lvl);
+      if (!items.length) {
+        showToast('暂无本级数据');
+        return;
+      }
+      const pool = shuffle(items).slice(0, 60);
+      settings.kind = 'phrase';
+      saveSettings();
+      primeSpeech();
+      startQuiz(pool, 'phrase');
     });
 
     $('#phrase-chart-list').addEventListener('click', (e) => {
@@ -1309,8 +1371,9 @@
     };
 
     const sameCatPool = shuffle(session.pool.filter((p) => p.cat === target.cat));
-    const sameCatAll = shuffle(phrases.filter((p) => p.cat === target.cat));
-    const byLenAll = shuffle(phrases.filter((p) => Math.abs(p.text.length - target.text.length) <= 2));
+    const isJlpt = target.isJlpt;
+    const sameCatAll = isJlpt ? [] : shuffle(phrases.filter((p) => p.cat === target.cat));
+    const byLenAll = isJlpt ? shuffle(session.pool) : shuffle(phrases.filter((p) => Math.abs(p.text.length - target.text.length) <= 2));
 
     for (const c of [...sameCatPool, ...sameCatAll, ...byLenAll, ...shuffle(phrases)]) {
       if (result.length >= count) break;
@@ -1571,8 +1634,8 @@
       }
       if (item.note) {
         exBtn.hidden = false;
-        exBtn.dataset.word = item.text;
-        exBtn.textContent = `提示：${item.note}`;
+        exBtn.dataset.word = item.exJp || item.text;
+        exBtn.textContent = item.exJp ? `例：${item.note}` : `提示：${item.note}`;
       }
     } else if (isCorrect) {
       card.classList.add('state-correct');
@@ -1782,10 +1845,10 @@
       retryWeakBtn.hidden = true;
     } else {
       retryWeakBtn.hidden = false;
-      const lookup = isPhrase ? phraseById : byId;
+      const lookup = isPhrase ? (id) => phraseById[id] || jlptById[id] : (id) => byId[id];
       listEl.innerHTML = reviewItems
         .map((r) => {
-          const k = lookup[r.id];
+          const k = lookup(r.id);
           if (!k) return '';
           const avgK = Math.round(r.totalMs / r.count);
           const badge =
@@ -1825,7 +1888,7 @@
       listEl.querySelectorAll('[data-speak]').forEach((btn) => {
         btn.addEventListener('click', () => {
           ensureAudioCtx();
-          const item = (isPhrase ? phraseById : byId)[btn.dataset.speak];
+          const item = isPhrase ? (phraseById[btn.dataset.speak] || jlptById[btn.dataset.speak]) : byId[btn.dataset.speak];
           speakKana(item, null, null, true);
         });
       });
@@ -1834,16 +1897,123 @@
     switchView('summary');
   }
 
+  // ===== JLPT Lazy Loader & Browser =====
+  function normalizeJlpt(lvl, rowsArr) {
+    return (rowsArr || []).map((r, i) => {
+      const id = `j_${lvl}_${i}`;
+      const obj = {
+        id,
+        cat: lvl,
+        isJlpt: true,
+        text: r[0],
+        romaji: r[1] || r[0],
+        meaning: r[2] || r[4],
+        exJp: r[3],
+        exZh: r[4],
+        note: `${r[3]} ${r[4]}`,
+      };
+      jlptById[id] = obj;
+      return obj;
+    });
+  }
+
+  async function loadJlptLevel(lvl) {
+    if (jlptCache[lvl]) return jlptCache[lvl];
+    try {
+      const res = await fetch(`./jlpt/${lvl.toLowerCase()}.json`);
+      if (!res.ok) throw new Error('fetch failed');
+      const data = await res.json();
+      jlptCache[lvl] = normalizeJlpt(lvl, data);
+      return jlptCache[lvl];
+    } catch {
+      if (jlptMini[lvl]) {
+        jlptCache[lvl] = normalizeJlpt(lvl, jlptMini[lvl]);
+        return jlptCache[lvl];
+      }
+      return [];
+    }
+  }
+
+  function escHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  async function renderJlptList() {
+    const listEl = $('#jlpt-chart-list');
+    const moreBtn = $('#btn-jlpt-more');
+    const lvl = chartState.jlptLevel;
+    if (!jlptCache[lvl]) {
+      listEl.innerHTML = `<div class="jlpt-status">正在加载 ${lvl} 例句...</div>`;
+      moreBtn.hidden = true;
+      await loadJlptLevel(lvl);
+    }
+    if (chartState.group !== 'jlpt' || chartState.jlptLevel !== lvl) return;
+    const all = jlptCache[lvl] || [];
+    const q = chartState.jlptQuery;
+    const filtered = q
+      ? all.filter((x) =>
+          x.text.toLowerCase().includes(q) ||
+          x.romaji.toLowerCase().includes(q) ||
+          x.meaning.toLowerCase().includes(q) ||
+          x.exJp.toLowerCase().includes(q) ||
+          x.exZh.toLowerCase().includes(q)
+        )
+      : all;
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="jlpt-status">没有匹配「${escHtml(q)}」的词条</div>`;
+      moreBtn.hidden = true;
+      return;
+    }
+    const slice = filtered.slice(0, chartState.jlptLimit);
+    listEl.innerHTML = slice
+      .map(
+        (x) => `
+        <div class="jlpt-card">
+          <div class="jlpt-card-head" data-speak="${escHtml(x.romaji)}">
+            <div class="jlpt-word-wrap">
+              <span class="jlpt-word">${escHtml(x.text)}</span>
+              ${x.romaji !== x.text ? `<span class="jlpt-kana">${escHtml(x.romaji)}</span>` : ''}
+            </div>
+            <span class="jlpt-gloss">${escHtml(x.meaning)}</span>
+          </div>
+          <div class="jlpt-ex" data-speak="${escHtml(x.exJp)}">
+            <span class="jlpt-ex-jp">${escHtml(x.exJp)}</span>
+            <span class="jlpt-ex-zh">${escHtml(x.exZh)}</span>
+          </div>
+        </div>`
+      )
+      .join('');
+    const remain = filtered.length - slice.length;
+    if (remain > 0) {
+      moreBtn.hidden = false;
+      moreBtn.textContent = `加载更多（剩余 ${remain} 条）`;
+    } else {
+      moreBtn.hidden = true;
+    }
+  }
+
   // ===== Chart View Rendering =====
   function renderChart() {
     const grid = $('#kana-chart-grid');
     const phraseList = $('#phrase-chart-list');
+    const jlptList = $('#jlpt-chart-list');
     const isPhraseTab = chartState.group === 'phrase';
+    const isJlptTab = chartState.group === 'jlpt';
 
-    $('#chart-script-seg').hidden = isPhraseTab;
+    $('#chart-script-seg').hidden = isPhraseTab || isJlptTab;
     $('#phrase-cat-seg').hidden = !isPhraseTab;
-    grid.hidden = isPhraseTab;
+    $('#jlpt-lvl-seg').hidden = !isJlptTab;
+    $('#chart-mastery-bar').hidden = isJlptTab;
+    $('#jlpt-toolbar').hidden = !isJlptTab;
+    grid.hidden = isPhraseTab || isJlptTab;
     phraseList.hidden = !isPhraseTab;
+    jlptList.hidden = !isJlptTab;
+    if (!isJlptTab) $('#btn-jlpt-more').hidden = true;
+
+    if (isJlptTab) {
+      renderJlptList();
+      return;
+    }
 
     if (isPhraseTab) {
       const filtered = chartState.phraseCat === 'all'
