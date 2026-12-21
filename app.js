@@ -17,6 +17,7 @@
   const jlptCache = {};
   const jlptMini = window.JLPT_MINI || {};
   const jlptById = {};
+  const JLPT_LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
 
   const STORAGE_KEYS = {
     settings: 'kana_trainer_settings_v1',
@@ -435,9 +436,11 @@
 
   function getActivePhrasePool() {
     if (settings.phrasePreset === 'weak') {
-      return getWeakPhraseIds().map((id) => phraseById[id]).filter(Boolean);
+      return getWeakPhraseIds().map((id) => phraseById[id] || jlptById[id]).filter(Boolean);
     }
-    return phrases.filter((p) => settings.phraseCats.includes(p.cat));
+    const base = phrases.filter((p) => settings.phraseCats.includes(p.cat));
+    const jlpt = JLPT_LEVELS.filter((l) => settings.phraseCats.includes(l)).flatMap((l) => jlptCache[l] || []);
+    return [...base, ...jlpt];
   }
 
   function getActivePool() {
@@ -542,9 +545,16 @@
     const startBtn = $('#btn-start');
 
     if (isPhrase) {
+      if (!settings.phrasePreset) {
+        const missing = JLPT_LEVELS.filter((l) => settings.phraseCats.includes(l) && !jlptCache[l]);
+        if (missing.length) {
+          Promise.all(missing.map((l) => loadJlptLevel(l))).then(() => renderHome());
+        }
+      }
       const pBadge = $('#phrase-pool-badge');
       if (pool.length === 0) {
-        pBadge.textContent = settings.phrasePreset === 'weak' ? '暂无薄弱词句' : '请选择范围';
+        const loadingJlpt = !settings.phrasePreset && JLPT_LEVELS.some((l) => settings.phraseCats.includes(l) && !jlptCache[l]);
+        pBadge.textContent = loadingJlpt ? '正在加载...' : (settings.phrasePreset === 'weak' ? '暂无薄弱词句' : '请选择范围');
         startBtn.disabled = true;
       } else {
         pBadge.textContent = `${pool.length} 个词句`;
@@ -795,13 +805,17 @@
     });
 
     // Start Quiz
-    $('#btn-start').addEventListener('click', () => {
+    $('#btn-start').addEventListener('click', async () => {
       ensureAudioCtx();
       if (isListenModeActive()) {
         muted = false;
         $('#btn-quiz-sound').classList.remove('muted');
       } else {
         primeSpeech();
+      }
+      if (settings.kind === 'phrase' && !settings.phrasePreset) {
+        const missing = JLPT_LEVELS.filter((l) => settings.phraseCats.includes(l) && !jlptCache[l]);
+        if (missing.length) await Promise.all(missing.map((l) => loadJlptLevel(l)));
       }
       startQuiz(getActivePool());
     });
