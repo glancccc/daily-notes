@@ -68,6 +68,7 @@
   };
 
   let session = null;
+  let prevModalState = null;
   let audioCtx = null;
   let jpVoice = null;
   let activeUtterance = null;
@@ -168,10 +169,10 @@
       const now = new Date();
       $('#boss-date').textContent = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-      if (session && !session.finished && session.isTimed && !session.awaitingManualNext) {
+      if (session && !session.finished && session.isTimed && !session.awaitingManualNext && !prevModalState) {
         bossPausedRemainingMs = Math.max(0, session.endTime - performance.now());
       }
-    } else if (session && !session.finished && session.isTimed && !session.awaitingManualNext && bossPausedRemainingMs > 0) {
+    } else if (session && !session.finished && session.isTimed && !session.awaitingManualNext && !prevModalState && bossPausedRemainingMs > 0) {
       session.endTime = performance.now() + bossPausedRemainingMs;
       bossPausedRemainingMs = 0;
     }
@@ -378,6 +379,9 @@
 
   // ===== Navigation =====
   function switchView(name) {
+    if (name !== 'quiz' && prevModalState) {
+      closePrevModal(true);
+    }
     Object.entries(views).forEach(([k, el]) => {
       el.classList.toggle('active', k === name);
     });
@@ -861,7 +865,7 @@
 
     // Tap prompt card to skip wait after answering wrong (only when not in manual review mode)
     $('#prompt-card').addEventListener('click', (e) => {
-      if (e.target.closest('#btn-prompt-speak') || e.target.closest('#prompt-audio')) return;
+      if (e.target.closest('#btn-prompt-speak') || e.target.closest('#prompt-audio') || e.target.closest('#btn-prev-question')) return;
       if (session && session.locked && session.canSkip && !session.awaitingManualNext && !session.finished) {
         advanceAfterAnswer();
       }
@@ -872,6 +876,47 @@
         ensureAudioCtx();
         advanceAfterAnswer();
       }
+    });
+
+    // Previous item review controls
+    $('#btn-prev-question').addEventListener('click', (e) => {
+      e.stopPropagation();
+      openPrevModal();
+    });
+    $('#btn-close-prev').addEventListener('click', () => closePrevModal());
+    $('#prev-modal').addEventListener('click', (e) => {
+      if (e.target.id === 'prev-modal') closePrevModal();
+    });
+    $('#btn-prev-older').addEventListener('click', () => {
+      if (!prevModalState) return;
+      if (prevModalState.index > 0) {
+        prevModalState.index -= 1;
+        renderPrevModal();
+      }
+    });
+    $('#btn-prev-newer').addEventListener('click', () => {
+      if (!prevModalState) return;
+      const maxIdx = getMaxPrevIndex();
+      if (prevModalState.index < maxIdx) {
+        prevModalState.index += 1;
+        renderPrevModal();
+      } else {
+        closePrevModal();
+      }
+    });
+    $('#btn-prev-speak').addEventListener('click', () => {
+      if (!prevModalState || !session) return;
+      const entry = session.history[prevModalState.index];
+      if (entry && entry.item) {
+        ensureAudioCtx();
+        speakKana(entry.item, null, null, true);
+      }
+    });
+    $('#prev-examples').addEventListener('click', (e) => {
+      const chip = e.target.closest('.ex-chip');
+      if (!chip || !chip.dataset.word) return;
+      ensureAudioCtx();
+      speakKana(chip.dataset.word, null, null, true);
     });
 
     // Use pointerdown for zero-lift-delay mobile response; allow tapping options to hear sound during listen-pause review
@@ -1167,6 +1212,31 @@
         return;
       }
       if (views.quiz.classList.contains('active') && session && !session.finished) {
+        if (prevModalState) {
+          if (e.key === 'Escape') {
+            closePrevModal();
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            if (prevModalState.index > 0) {
+              prevModalState.index -= 1;
+              renderPrevModal();
+            }
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            const maxIdx = getMaxPrevIndex();
+            if (prevModalState.index < maxIdx) {
+              prevModalState.index += 1;
+              renderPrevModal();
+            } else {
+              closePrevModal();
+            }
+          } else if (e.key === ' ' || e.key.toLowerCase() === 'r') {
+            e.preventDefault();
+            const entry = session.history[prevModalState.index];
+            if (entry && entry.item) speakKana(entry.item, null, null, true);
+          }
+          return;
+        }
         if (['1', '2', '3', '4'].includes(e.key)) {
           const idx = Number(e.key) - 1;
           if (session.awaitingManualNext) {
@@ -1178,6 +1248,9 @@
         } else if (e.key === 'Enter' && session.awaitingManualNext) {
           e.preventDefault();
           advanceAfterAnswer();
+        } else if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'p') {
+          e.preventDefault();
+          openPrevModal();
         } else if (e.key === ' ' || e.key.toLowerCase() === 'r') {
           e.preventDefault();
           if (session.current) speakKana(session.current.item, pulseAudioRing, null, true);
@@ -1250,7 +1323,7 @@
   }
 
   function updateTimers() {
-    if (!session || session.finished || bossActive || session.awaitingManualNext) return;
+    if (!session || session.finished || bossActive || session.awaitingManualNext || prevModalState) return;
     const now = performance.now();
 
     if (!session.locked) {
@@ -1428,6 +1501,7 @@
     session.awaitingAudioStart = isListen && !muted && !ttsMissing;
     session.questionStartMs = performance.now();
     $('#btn-next-question').hidden = true;
+    updatePrevButton();
 
     // Update Header Progress
     if (!session.isTimed) {
@@ -1588,11 +1662,17 @@
     // Record history
     session.history.push({
       id: item.id,
+      kind: session.kind,
+      item,
       promptScript,
+      answerScript: session.current.answerScript,
       correct: isCorrect,
       ms: elapsedMs,
       chosenId: options[choiceIndex].id,
+      chosen: options[choiceIndex],
+      isListen: !!session.current.isListen,
     });
+    updatePrevButton();
 
     // Update persistent stats
     const prev = kanaStats[item.id] || { attempts: 0, correct: 0, totalMs: 0, lastWrong: false };
@@ -1780,8 +1860,205 @@
     speakKana(opt, null, null, true);
   }
 
+  function getMaxPrevIndex() {
+    if (!session || session.history.length === 0) return -1;
+    // Exclude the currently displayed answered question so "上一个" always points to the prior item
+    return session.locked ? session.history.length - 2 : session.history.length - 1;
+  }
+
+  function updatePrevButton() {
+    const btn = $('#btn-prev-question');
+    if (!btn) return;
+    btn.disabled = getMaxPrevIndex() < 0;
+  }
+
+  function openPrevModal() {
+    if (!session || session.finished) return;
+    const maxIdx = getMaxPrevIndex();
+    if (maxIdx < 0) return;
+
+    const now = performance.now();
+    let hadNextTimeout = false;
+    if (session.nextTimeout) {
+      clearTimeout(session.nextTimeout);
+      session.nextTimeout = null;
+      hadNextTimeout = true;
+    }
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+
+    const pausedTimedMs = session.isTimed && !session.awaitingManualNext
+      ? Math.max(0, session.endTime - now)
+      : null;
+    const pausedElapsedMs = !session.locked
+      ? (session.awaitingAudioStart ? 0 : Math.max(0, now - session.questionStartMs))
+      : null;
+
+    prevModalState = {
+      index: maxIdx,
+      pausedTimedMs,
+      pausedElapsedMs,
+      hadNextTimeout,
+    };
+
+    renderPrevModal();
+    $('#prev-modal').hidden = false;
+  }
+
+  function closePrevModal(skipResume = false) {
+    if (!prevModalState) {
+      $('#prev-modal').hidden = true;
+      return;
+    }
+    const state = prevModalState;
+    prevModalState = null;
+    $('#prev-modal').hidden = true;
+
+    if (skipResume || !session || session.finished) return;
+
+    const now = performance.now();
+    if (state.pausedTimedMs !== null && session.isTimed && !session.awaitingManualNext) {
+      session.endTime = now + state.pausedTimedMs;
+    }
+    if (state.pausedElapsedMs !== null && !session.locked) {
+      session.awaitingAudioStart = false;
+      session.questionStartMs = now - state.pausedElapsedMs;
+    }
+    if (state.hadNextTimeout && session.locked && !session.awaitingManualNext) {
+      advanceAfterAnswer();
+    }
+  }
+
+  function renderPrevModal() {
+    if (!prevModalState || !session) return;
+    const maxIdx = getMaxPrevIndex();
+    if (maxIdx < 0) {
+      closePrevModal();
+      return;
+    }
+    const idx = Math.max(0, Math.min(prevModalState.index, maxIdx));
+    prevModalState.index = idx;
+    const h = session.history[idx];
+    if (!h) {
+      closePrevModal();
+      return;
+    }
+
+    const isPhrase = (h.kind || session.kind) === 'phrase';
+    const lookup = isPhrase ? (id) => phraseById[id] || jlptById[id] : (id) => byId[id];
+    const item = h.item || lookup(h.id);
+    if (!item) return;
+
+    const chosen = h.chosen || lookup(h.chosenId);
+    const totalPrev = maxIdx + 1;
+
+    $('#prev-modal-title').textContent = idx === maxIdx ? '上一个' : '历史回看';
+    $('#prev-pos-badge').textContent = `${idx + 1} / ${totalPrev}`;
+
+    const kanaPair = $('#prev-kana-pair');
+    const phraseText = $('#prev-phrase-text');
+    const catTag = $('#prev-cat-tag');
+    const meaningEl = $('#prev-meaning');
+    const noteEl = $('#prev-note');
+    const exBox = $('#prev-examples');
+
+    $('#prev-romaji').textContent = item.romaji || '';
+
+    if (isPhrase) {
+      kanaPair.hidden = true;
+      phraseText.hidden = false;
+      phraseText.textContent = item.text || '';
+      phraseText.classList.toggle('is-sentence', item.cat === 'sent' || (item.text && item.text.length >= 7));
+
+      const catLabel = (PHRASE_CAT_LABELS[item.cat] || '词句') + (h.isListen ? ' · 听音' : '');
+      catTag.textContent = catLabel;
+      catTag.hidden = false;
+
+      if (item.meaning) {
+        meaningEl.textContent = item.meaning;
+        meaningEl.hidden = false;
+      } else {
+        meaningEl.hidden = true;
+      }
+
+      if (item.exJp) {
+        noteEl.hidden = true;
+        exBox.className = 'prev-examples';
+        exBox.innerHTML = `<button type="button" class="ex-chip ex-chip-stack" data-word="${escHtml(item.exJp)}"><span class="ex-word">${escHtml(item.exJp)}</span>${item.exZh ? `<span class="ex-meta">${escHtml(item.exZh)}</span>` : ''}</button>`;
+      } else if (item.note) {
+        noteEl.textContent = item.note;
+        noteEl.hidden = false;
+        exBox.className = 'prev-examples';
+        exBox.innerHTML = '';
+      } else {
+        noteEl.hidden = true;
+        exBox.className = 'prev-examples';
+        exBox.innerHTML = '';
+      }
+    } else {
+      kanaPair.hidden = false;
+      phraseText.hidden = true;
+      $('#prev-hira').textContent = item.hira;
+      $('#prev-kata').textContent = item.kata;
+
+      const groupLabel = { seion: '清音', dakuon: '浊音', yoon: '拗音' }[item.group] || '假名';
+      catTag.textContent = groupLabel + (h.isListen ? ' · 听音' : '');
+      catTag.hidden = false;
+      meaningEl.hidden = true;
+
+      if (item.note) {
+        noteEl.textContent = item.note;
+        noteEl.hidden = false;
+      } else {
+        noteEl.hidden = true;
+      }
+
+      const ex = kanaExamples[item.id];
+      if (ex) {
+        const chips = [];
+        if (ex.hira) {
+          chips.push(`<button type="button" class="ex-chip" data-word="${escHtml(ex.hira[0])}"><span class="ex-word">${escHtml(ex.hira[0])}</span><span class="ex-meta">${escHtml(ex.hira[2])}</span></button>`);
+        }
+        if (ex.kata) {
+          chips.push(`<button type="button" class="ex-chip" data-word="${escHtml(ex.kata[0])}"><span class="ex-word">${escHtml(ex.kata[0])}</span><span class="ex-meta">${escHtml(ex.kata[2])}</span></button>`);
+        }
+        exBox.className = 'prev-examples cols-2';
+        exBox.innerHTML = chips.join('');
+      } else {
+        exBox.className = 'prev-examples';
+        exBox.innerHTML = '';
+      }
+    }
+
+    const resBadge = $('#prev-result-badge');
+    const resDetail = $('#prev-result-detail');
+    if (h.correct) {
+      resBadge.textContent = '正确';
+      resBadge.className = 'prev-result-badge ok';
+      resDetail.textContent = `用时 ${fmtMs(h.ms)}`;
+    } else {
+      resBadge.textContent = '答错';
+      resBadge.className = 'prev-result-badge bad';
+      let chosenLabel = '';
+      if (chosen) {
+        if (isPhrase) {
+          chosenLabel = chosen.text;
+        } else {
+          const scriptKey = h.answerScript || h.promptScript || 'hira';
+          chosenLabel = `${chosen[scriptKey] || chosen.hira}(${chosen.romaji.split(' ')[0]})`;
+        }
+      }
+      resDetail.textContent = chosenLabel
+        ? `你选了 ${chosenLabel} · ${fmtMs(h.ms)}`
+        : `用时 ${fmtMs(h.ms)}`;
+    }
+
+    $('#btn-prev-older').disabled = idx <= 0;
+    $('#btn-prev-newer').textContent = idx < maxIdx ? '较新 →' : '返回当前';
+  }
+
   function finishQuiz() {
     if (!session || session.finished) return;
+    if (prevModalState) closePrevModal(true);
     session.finished = true;
     stopTimers();
 

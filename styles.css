@@ -994,6 +994,38 @@ button:focus-visible {
   color: var(--text-muted);
 }
 
+.prompt-prev-mini {
+  position: absolute;
+  bottom: 14px;
+  left: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 11px 6px 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  transition: transform 0.12s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.prompt-prev-mini svg {
+  width: 14px;
+  height: 14px;
+}
+
+.prompt-prev-mini:active:not(:disabled) {
+  transform: scale(0.93);
+  color: var(--accent);
+}
+
+.prompt-prev-mini:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 .prompt-speak-mini {
   position: absolute;
   bottom: 14px;
@@ -1987,6 +2019,7 @@ button:focus-visible {
   color: var(--text-faint);
 }
 
+[data-stealth="on"] .prompt-prev-mini,
 [data-stealth="on"] .prompt-speak-mini {
   background: transparent;
   border-color: var(--border);
@@ -2153,6 +2186,227 @@ button:focus-visible {
 .boss-paragraph-title { font-size: 15px; font-weight: 700; }
 .boss-paragraph { margin: 0; font-size: 14.5px; line-height: 1.75; }
 .boss-paragraph.muted { margin-top: 12px; font-size: 12px; color: var(--text-faint); }
+
+/* Previous Question Review Modal */
+.prev-sheet {
+  gap: 12px;
+}
+
+.prev-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.prev-pos-badge {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.prev-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prev-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.prev-main-display {
+  flex: 1;
+  min-width: 0;
+}
+
+.prev-kana-pair {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-family: var(--font-jp);
+}
+
+.prev-hira {
+  font-size: 40px;
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.prev-kata {
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text-muted);
+}
+
+.prev-phrase-text {
+  font-family: var(--font-jp);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.28;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.prev-phrase-text.is-sentence {
+  font-size: 20px;
+  line-height: 1.4;
+}
+
+.prev-speak-btn {
+  flex-shrink: 0;
+}
+
+.prev-meta-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.prev-romaji-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prev-romaji-row strong {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.prev-cat-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.prev-meaning {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.prev-note {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--warn);
+}
+
+.prev-result-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.prev-result-badge {
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.prev-result-badge.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.prev-result-badge.bad {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.prev-result-detail {
+  color: var(--text-muted);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.prev-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prev-examples.cols-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+}
+
+.prev-examples:empty {
+  display: none;
+}
+
+.prev-examples .ex-chip-stack {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+}
+
+.prev-examples .ex-chip-stack .ex-word {
+  white-space: normal;
+  line-height: 1.4;
+}
+
+.prev-examples .ex-chip-stack .ex-meta {
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.prev-nav-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.prev-nav-actions .btn-secondary {
+  height: 46px;
+  padding: 0 18px;
+  font-size: 14px;
+}
+
+.prev-nav-actions .btn-secondary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.prev-nav-actions .btn-primary {
+  flex: 1;
+  height: 46px;
+  font-size: 14.5px;
+}
+
+[data-stealth="on"] .prev-hira { font-size: 28px; font-weight: 600; }
+[data-stealth="on"] .prev-kata { font-size: 22px; font-weight: 500; }
+[data-stealth="on"] .prev-phrase-text { font-size: 20px; font-weight: 500; }
+[data-stealth="on"] .prev-phrase-text.is-sentence { font-size: 16px; }
+[data-stealth="on"] .prev-speak-btn { background: var(--accent-strong); }
 
 /* Backup Modal */
 .modal-backdrop {

@@ -318,6 +318,11 @@
             <span class="tts-fallback-note" id="tts-fallback-note" hidden>当前环境可能不支持日语发音，请检查静音键或切换浏览器</span>
           </button>
 
+          <button type="button" class="prompt-prev-mini" id="btn-prev-question" aria-label="查看上一题" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            <span>上一个</span>
+          </button>
+
           <button type="button" class="prompt-speak-mini" id="btn-prompt-speak" aria-label="朗读当前假名">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
             <span>发音</span>
@@ -522,6 +527,57 @@
         <div class="boss-paragraph-title">会议纪要补充</div>
         <p class="boss-paragraph">1. 优先保证主流程稳定，非阻塞优化项统一排入下一迭代。<br/>2. 文档版本需在今日下班前统一归档，避免多份副本混淆。<br/>3. 如有字段变更，请在群内提前同步调用方并预留兼容性检查时间。</p>
         <p class="boss-paragraph muted">最后更新于今天 · 仅本地保存</p>
+      </div>
+    </div>
+
+    <!-- Previous Question Review Modal -->
+    <div id="prev-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="prev-modal-title">
+      <div class="modal-sheet prev-sheet">
+        <div class="modal-head">
+          <div class="prev-head-left">
+            <h3 id="prev-modal-title">上一个</h3>
+            <span class="prev-pos-badge" id="prev-pos-badge">1 / 1</span>
+          </div>
+          <button type="button" id="btn-close-prev" class="icon-btn" aria-label="关闭上一题">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+
+        <div class="prev-body">
+          <div class="prev-hero">
+            <div class="prev-main-display">
+              <div id="prev-kana-pair" class="prev-kana-pair">
+                <span class="prev-hira" id="prev-hira">あ</span>
+                <span class="prev-kata" id="prev-kata">ア</span>
+              </div>
+              <div id="prev-phrase-text" class="prev-phrase-text" hidden></div>
+            </div>
+            <button type="button" class="detail-speak-btn prev-speak-btn" id="btn-prev-speak" aria-label="朗读">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+            </button>
+          </div>
+
+          <div class="prev-meta-card">
+            <div class="prev-romaji-row">
+              <strong id="prev-romaji">a</strong>
+              <span class="prev-cat-tag" id="prev-cat-tag" hidden></span>
+            </div>
+            <div class="prev-meaning" id="prev-meaning" hidden></div>
+            <div class="prev-note" id="prev-note" hidden></div>
+          </div>
+
+          <div class="prev-result-row">
+            <span class="prev-result-badge" id="prev-result-badge">正确</span>
+            <span class="prev-result-detail" id="prev-result-detail"></span>
+          </div>
+
+          <div class="prev-examples" id="prev-examples"></div>
+        </div>
+
+        <div class="prev-nav-actions">
+          <button type="button" id="btn-prev-older" class="btn-secondary">← 更早</button>
+          <button type="button" id="btn-prev-newer" class="btn-primary">返回当前</button>
+        </div>
       </div>
     </div>
 
