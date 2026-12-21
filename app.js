@@ -24,6 +24,7 @@
     stats: 'kana_trainer_stats_v1',
     daily: 'kana_trainer_daily_v1',
     theme: 'kana_trainer_theme_v1',
+    recent: 'kana_trainer_recent_v1',
   };
 
   // ===== Default Settings =====
@@ -51,6 +52,8 @@
   let settings = loadJSON(STORAGE_KEYS.settings, DEFAULT_SETTINGS);
   settings = { ...DEFAULT_SETTINGS, ...settings };
   let kanaStats = loadJSON(STORAGE_KEYS.stats, {});
+  let recentHistory = loadJSON(STORAGE_KEYS.recent, []);
+  if (!Array.isArray(recentHistory)) recentHistory = [];
   let dailyStats = loadDailyStats();
   // Stealth mode stays quiet via autospeak=false & sfx=false; manual tap-to-speak always works
   let muted = false;
@@ -65,6 +68,8 @@
     jlptQuery: '',
     jlptLimit: 40,
     selectedId: null,
+    navKind: 'kana',
+    visibleIds: [],
   };
 
   let session = null;
@@ -379,7 +384,7 @@
 
   // ===== Navigation =====
   function switchView(name) {
-    if (name !== 'quiz' && prevModalState) {
+    if (prevModalState) {
       closePrevModal(true);
     }
     Object.entries(views).forEach(([k, el]) => {
@@ -881,7 +886,10 @@
     // Previous item review controls
     $('#btn-prev-question').addEventListener('click', (e) => {
       e.stopPropagation();
-      openPrevModal();
+      openPrevModal('recent');
+    });
+    $('#btn-summary-prev').addEventListener('click', () => {
+      openPrevModal('session');
     });
     $('#btn-close-prev').addEventListener('click', () => closePrevModal());
     $('#prev-modal').addEventListener('click', (e) => {
@@ -896,7 +904,8 @@
     });
     $('#btn-prev-newer').addEventListener('click', () => {
       if (!prevModalState) return;
-      const maxIdx = getMaxPrevIndex();
+      const list = getPrevList(prevModalState.source);
+      const maxIdx = getMaxPrevIndex(prevModalState.source, list);
       if (prevModalState.index < maxIdx) {
         prevModalState.index += 1;
         renderPrevModal();
@@ -905,11 +914,13 @@
       }
     });
     $('#btn-prev-speak').addEventListener('click', () => {
-      if (!prevModalState || !session) return;
-      const entry = session.history[prevModalState.index];
-      if (entry && entry.item) {
+      if (!prevModalState) return;
+      const list = getPrevList(prevModalState.source);
+      const entry = list[prevModalState.index];
+      const item = resolveHistoryItem(entry);
+      if (item) {
         ensureAudioCtx();
-        speakKana(entry.item, null, null, true);
+        speakKana(item, null, null, true);
       }
     });
     $('#prev-examples').addEventListener('click', (e) => {
@@ -982,9 +993,8 @@
         $$('#chart-group-seg .seg-btn').forEach((b) =>
           b.classList.toggle('active', b === btn)
         );
-        if (chartState.group === 'phrase') {
-          $('#chart-detail-bar').hidden = true;
-        }
+        chartState.selectedId = null;
+        $('#chart-detail-bar').hidden = true;
         renderChart();
       });
     });
@@ -1022,7 +1032,14 @@
     });
 
     $('#jlpt-chart-list').addEventListener('click', (e) => {
+      const card = e.target.closest('.jlpt-card');
       const ex = e.target.closest('.jlpt-ex');
+      if (card && card.dataset.id) {
+        chartState.selectedId = card.dataset.id;
+        chartState.navKind = 'jlpt';
+        updateChartSelection();
+        renderChartDetail(jlptById[card.dataset.id], 'jlpt');
+      }
       if (ex && ex.dataset.speak) {
         ensureAudioCtx();
         speakKana(ex.dataset.speak, null, null, true);
@@ -1054,8 +1071,14 @@
       const card = e.target.closest('.phrase-row-card');
       if (!card || !card.dataset.id) return;
       ensureAudioCtx();
+      chartState.selectedId = card.dataset.id;
+      chartState.navKind = 'phrase';
       const item = phraseById[card.dataset.id];
-      if (item) speakKana(item, null, null, true);
+      if (item) {
+        speakKana(item, null, null, true);
+        updateChartSelection();
+        renderChartDetail(item, 'phrase');
+      }
     });
 
     $('#kana-chart-grid').addEventListener('click', (e) => {
@@ -1063,17 +1086,26 @@
       if (!cell || !cell.dataset.id) return;
       ensureAudioCtx();
       chartState.selectedId = cell.dataset.id;
+      chartState.navKind = 'kana';
       const item = byId[cell.dataset.id];
       speakKana(item, null, null, true);
       updateChartSelection();
-      renderChartDetail(item);
+      renderChartDetail(item, 'kana');
     });
 
     $('#detail-speak-btn').addEventListener('click', () => {
-      if (chartState.selectedId) {
-        ensureAudioCtx();
-        speakKana(byId[chartState.selectedId], null, null, true);
-      }
+      if (!chartState.selectedId) return;
+      ensureAudioCtx();
+      const item = getChartItemById(chartState.selectedId, chartState.navKind);
+      if (item) speakKana(item, null, null, true);
+    });
+
+    $('#btn-detail-prev').addEventListener('click', () => stepChartDetail(-1));
+    $('#btn-detail-next').addEventListener('click', () => stepChartDetail(1));
+    $('#btn-detail-close').addEventListener('click', () => {
+      chartState.selectedId = null;
+      $('#chart-detail-bar').hidden = true;
+      updateChartSelection();
     });
 
     $('#detail-examples').addEventListener('click', (e) => {
@@ -1189,8 +1221,10 @@
     $('#btn-reset-stats').addEventListener('click', () => {
       if (confirm('确定要清空所有练习记录和掌握度数据吗？')) {
         kanaStats = {};
+        recentHistory = [];
         dailyStats = { date: todayKey(), count: 0, correct: 0, totalMs: 0 };
         saveJSON(STORAGE_KEYS.stats, kanaStats);
+        saveJSON(STORAGE_KEYS.recent, recentHistory);
         saveJSON(STORAGE_KEYS.daily, dailyStats);
         chartState.selectedId = null;
         $('#chart-detail-bar').hidden = true;
@@ -1211,32 +1245,33 @@
         if (e.key === 'Escape') toggleBossScreen(false);
         return;
       }
-      if (views.quiz.classList.contains('active') && session && !session.finished) {
-        if (prevModalState) {
-          if (e.key === 'Escape') {
-            closePrevModal();
-          } else if (e.key === 'ArrowLeft') {
-            e.preventDefault();
-            if (prevModalState.index > 0) {
-              prevModalState.index -= 1;
-              renderPrevModal();
-            }
-          } else if (e.key === 'ArrowRight') {
-            e.preventDefault();
-            const maxIdx = getMaxPrevIndex();
-            if (prevModalState.index < maxIdx) {
-              prevModalState.index += 1;
-              renderPrevModal();
-            } else {
-              closePrevModal();
-            }
-          } else if (e.key === ' ' || e.key.toLowerCase() === 'r') {
-            e.preventDefault();
-            const entry = session.history[prevModalState.index];
-            if (entry && entry.item) speakKana(entry.item, null, null, true);
+      if (prevModalState) {
+        const list = getPrevList(prevModalState.source);
+        const maxIdx = getMaxPrevIndex(prevModalState.source, list);
+        if (e.key === 'Escape') {
+          closePrevModal();
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          if (prevModalState.index > 0) {
+            prevModalState.index -= 1;
+            renderPrevModal();
           }
-          return;
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          if (prevModalState.index < maxIdx) {
+            prevModalState.index += 1;
+            renderPrevModal();
+          } else {
+            closePrevModal();
+          }
+        } else if (e.key === ' ' || e.key.toLowerCase() === 'r') {
+          e.preventDefault();
+          const item = resolveHistoryItem(list[prevModalState.index]);
+          if (item) speakKana(item, null, null, true);
         }
+        return;
+      }
+      if (views.quiz.classList.contains('active') && session && !session.finished) {
         if (['1', '2', '3', '4'].includes(e.key)) {
           const idx = Number(e.key) - 1;
           if (session.awaitingManualNext) {
@@ -1250,12 +1285,27 @@
           advanceAfterAnswer();
         } else if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'p') {
           e.preventDefault();
-          openPrevModal();
+          openPrevModal('recent');
         } else if (e.key === ' ' || e.key.toLowerCase() === 'r') {
           e.preventDefault();
           if (session.current) speakKana(session.current.item, pulseAudioRing, null, true);
         } else if (e.key === 'Escape') {
           $('#btn-quiz-exit').click();
+        }
+      } else if (views.summary.classList.contains('active') && (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'p')) {
+        e.preventDefault();
+        openPrevModal('session');
+      } else if (views.chart.classList.contains('active') && !$('#chart-detail-bar').hidden) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          stepChartDetail(-1);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          stepChartDetail(1);
+        } else if (e.key === 'Escape') {
+          chartState.selectedId = null;
+          $('#chart-detail-bar').hidden = true;
+          updateChartSelection();
         }
       } else if (views.home.classList.contains('active') && e.key === 'Enter') {
         if (!$('#btn-start').disabled) $('#btn-start').click();
@@ -1659,10 +1709,11 @@
       streakBadge.hidden = true;
     }
 
-    // Record history
-    session.history.push({
+    // Record history (current round + cross-round recent history)
+    const histEntry = {
       id: item.id,
       kind: session.kind,
+      mode: session.mode,
       item,
       promptScript,
       answerScript: session.current.answerScript,
@@ -1671,7 +1722,13 @@
       chosenId: options[choiceIndex].id,
       chosen: options[choiceIndex],
       isListen: !!session.current.isListen,
-    });
+    };
+    session.history.push(histEntry);
+    recentHistory.push(histEntry);
+    if (recentHistory.length > 60) {
+      recentHistory = recentHistory.slice(recentHistory.length - 60);
+    }
+    saveJSON(STORAGE_KEYS.recent, recentHistory);
     updatePrevButton();
 
     // Update persistent stats
@@ -1860,40 +1917,62 @@
     speakKana(opt, null, null, true);
   }
 
-  function getMaxPrevIndex() {
-    if (!session || session.history.length === 0) return -1;
-    // Exclude the currently displayed answered question so "上一个" always points to the prior item
-    return session.locked ? session.history.length - 2 : session.history.length - 1;
+  function getPrevList(source = 'recent') {
+    if (source === 'session') return session ? session.history : [];
+    return recentHistory;
+  }
+
+  function getMaxPrevIndex(source = 'recent', list = null) {
+    const arr = list || getPrevList(source);
+    if (!arr || arr.length === 0) return -1;
+    // In active quiz while the current answered question is still visible on screen, exclude it so "上一个" points to the prior item
+    if (source === 'recent' && session && !session.finished && session.locked && session.history.length > 0) {
+      return arr.length - 2;
+    }
+    return arr.length - 1;
+  }
+
+  function resolveHistoryItem(entry) {
+    if (!entry) return null;
+    if (entry.item) return entry.item;
+    const isPhrase = entry.kind === 'phrase';
+    return isPhrase ? (phraseById[entry.id] || jlptById[entry.id] || null) : (byId[entry.id] || null);
   }
 
   function updatePrevButton() {
     const btn = $('#btn-prev-question');
     if (!btn) return;
-    btn.disabled = getMaxPrevIndex() < 0;
+    btn.disabled = getMaxPrevIndex('recent') < 0;
   }
 
-  function openPrevModal() {
-    if (!session || session.finished) return;
-    const maxIdx = getMaxPrevIndex();
+  function openPrevModal(source = 'recent') {
+    const list = getPrevList(source);
+    const maxIdx = getMaxPrevIndex(source, list);
     if (maxIdx < 0) return;
 
+    const isQuizActive = source === 'recent' && session && !session.finished;
     const now = performance.now();
     let hadNextTimeout = false;
-    if (session.nextTimeout) {
-      clearTimeout(session.nextTimeout);
-      session.nextTimeout = null;
-      hadNextTimeout = true;
-    }
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    let pausedTimedMs = null;
+    let pausedElapsedMs = null;
 
-    const pausedTimedMs = session.isTimed && !session.awaitingManualNext
-      ? Math.max(0, session.endTime - now)
-      : null;
-    const pausedElapsedMs = !session.locked
-      ? (session.awaitingAudioStart ? 0 : Math.max(0, now - session.questionStartMs))
-      : null;
+    if (isQuizActive) {
+      if (session.nextTimeout) {
+        clearTimeout(session.nextTimeout);
+        session.nextTimeout = null;
+        hadNextTimeout = true;
+      }
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      pausedTimedMs = session.isTimed && !session.awaitingManualNext
+        ? Math.max(0, session.endTime - now)
+        : null;
+      pausedElapsedMs = !session.locked
+        ? (session.awaitingAudioStart ? 0 : Math.max(0, now - session.questionStartMs))
+        : null;
+    }
 
     prevModalState = {
+      source,
       index: maxIdx,
       pausedTimedMs,
       pausedElapsedMs,
@@ -1913,7 +1992,7 @@
     prevModalState = null;
     $('#prev-modal').hidden = true;
 
-    if (skipResume || !session || session.finished) return;
+    if (skipResume || state.source !== 'recent' || !session || session.finished) return;
 
     const now = performance.now();
     if (state.pausedTimedMs !== null && session.isTimed && !session.awaitingManualNext) {
@@ -1929,21 +2008,22 @@
   }
 
   function renderPrevModal() {
-    if (!prevModalState || !session) return;
-    const maxIdx = getMaxPrevIndex();
+    if (!prevModalState) return;
+    const list = getPrevList(prevModalState.source);
+    const maxIdx = getMaxPrevIndex(prevModalState.source, list);
     if (maxIdx < 0) {
       closePrevModal();
       return;
     }
     const idx = Math.max(0, Math.min(prevModalState.index, maxIdx));
     prevModalState.index = idx;
-    const h = session.history[idx];
+    const h = list[idx];
     if (!h) {
       closePrevModal();
       return;
     }
 
-    const isPhrase = (h.kind || session.kind) === 'phrase';
+    const isPhrase = (h.kind || (session && session.kind) || 'kana') === 'phrase';
     const lookup = isPhrase ? (id) => phraseById[id] || jlptById[id] : (id) => byId[id];
     const item = h.item || lookup(h.id);
     if (!item) return;
@@ -1951,7 +2031,9 @@
     const chosen = h.chosen || lookup(h.chosenId);
     const totalPrev = maxIdx + 1;
 
-    $('#prev-modal-title').textContent = idx === maxIdx ? '上一个' : '历史回看';
+    $('#prev-modal-title').textContent = prevModalState.source === 'session'
+      ? (idx === maxIdx ? '本轮最后一题' : '本轮回看')
+      : (idx === maxIdx ? '上一个' : '历史回看');
     $('#prev-pos-badge').textContent = `${idx + 1} / ${totalPrev}`;
 
     const kanaPair = $('#prev-kana-pair');
@@ -1969,7 +2051,8 @@
       phraseText.textContent = item.text || '';
       phraseText.classList.toggle('is-sentence', item.cat === 'sent' || (item.text && item.text.length >= 7));
 
-      const catLabel = (PHRASE_CAT_LABELS[item.cat] || '词句') + (h.isListen ? ' · 听音' : '');
+      const modeTag = h.mode === 'p_meaning' ? '看词选义' : h.mode === 'p_listen' ? '听音选词' : (h.isListen ? '听音' : '');
+      const catLabel = (PHRASE_CAT_LABELS[item.cat] || '词句') + (modeTag ? ` · ${modeTag}` : '');
       catTag.textContent = catLabel;
       catTag.hidden = false;
 
@@ -2001,7 +2084,10 @@
       $('#prev-kata').textContent = item.kata;
 
       const groupLabel = { seion: '清音', dakuon: '浊音', yoon: '拗音' }[item.group] || '假名';
-      catTag.textContent = groupLabel + (h.isListen ? ' · 听音' : '');
+      const modeTag = h.mode === 'pair'
+        ? (h.promptScript === 'hira' ? '平 → 片' : '片 → 平')
+        : (h.isListen ? '听音' : '');
+      catTag.textContent = groupLabel + (modeTag ? ` · ${modeTag}` : '');
       catTag.hidden = false;
       meaningEl.hidden = true;
 
@@ -2128,6 +2214,7 @@
     session.reviewIds = reviewItems.map((r) => r.id);
 
     $('#sum-review-count').textContent = `${reviewItems.length} 个`;
+    $('#btn-summary-prev').hidden = hist.length === 0;
     const listEl = $('#sum-review-list');
     const retryWeakBtn = $('#btn-retry-weak');
 
@@ -2256,10 +2343,12 @@
       return;
     }
     const slice = filtered.slice(0, chartState.jlptLimit);
+    chartState.navKind = 'jlpt';
+    chartState.visibleIds = slice.map((x) => x.id);
     listEl.innerHTML = slice
       .map(
         (x) => `
-        <div class="jlpt-card">
+        <div class="jlpt-card ${chartState.selectedId === x.id ? 'selected' : ''}" data-id="${escHtml(x.id)}">
           <div class="jlpt-card-head" data-speak="${escHtml(x.romaji)}">
             <div class="jlpt-word-wrap">
               <span class="jlpt-word">${escHtml(x.text)}</span>
@@ -2310,13 +2399,16 @@
       const filtered = chartState.phraseCat === 'all'
         ? phrases
         : phrases.filter((p) => p.cat === chartState.phraseCat);
+      chartState.navKind = 'phrase';
+      chartState.visibleIds = filtered.map((p) => p.id);
       phraseList.innerHTML = filtered
         .map((p) => {
           const lvl = getMasteryLevel(p.id);
           const s = kanaStats[p.id];
           const avgText = s && s.attempts > 0 ? fmtMs(Math.round(s.totalMs / s.attempts)) : '';
+          const isSelected = chartState.selectedId === p.id;
           return `
-            <button type="button" class="phrase-row-card lvl-${lvl}" data-id="${p.id}">
+            <button type="button" class="phrase-row-card lvl-${lvl} ${isSelected ? 'selected' : ''}" data-id="${p.id}">
               <div class="phrase-row-main">
                 <div class="phrase-row-top">
                   <span class="phrase-row-jp">${p.text}</span>
@@ -2339,6 +2431,8 @@
     }
 
     const groupRows = rows.filter((r) => r.group === chartState.group);
+    chartState.navKind = 'kana';
+    chartState.visibleIds = groupRows.flatMap((r) => r.slots.filter(Boolean));
 
     grid.innerHTML = groupRows
       .map((r) => {
@@ -2376,43 +2470,120 @@
       .join('');
   }
 
+  function getChartItemById(id, kind = chartState.navKind) {
+    if (!id) return null;
+    if (kind === 'phrase') return phraseById[id] || null;
+    if (kind === 'jlpt') return jlptById[id] || null;
+    return byId[id] || null;
+  }
+
   function updateChartSelection() {
     $$('#kana-chart-grid .chart-cell').forEach((cell) => {
       cell.classList.toggle('selected', cell.dataset.id === chartState.selectedId);
     });
+    $$('#phrase-chart-list .phrase-row-card').forEach((card) => {
+      card.classList.toggle('selected', card.dataset.id === chartState.selectedId);
+    });
+    $$('#jlpt-chart-list .jlpt-card').forEach((card) => {
+      card.classList.toggle('selected', card.dataset.id === chartState.selectedId);
+    });
   }
 
-  function renderChartDetail(item) {
+  function stepChartDetail(delta) {
+    const ids = chartState.visibleIds || [];
+    if (!ids.length) return;
+    const curIdx = ids.indexOf(chartState.selectedId);
+    const nextIdx = curIdx === -1 ? 0 : curIdx + delta;
+    if (nextIdx < 0 || nextIdx >= ids.length) return;
+    const nextId = ids[nextIdx];
+    const item = getChartItemById(nextId, chartState.navKind);
+    if (!item) return;
+    chartState.selectedId = nextId;
+    ensureAudioCtx();
+    speakKana(item, null, null, true);
+    updateChartSelection();
+    renderChartDetail(item, chartState.navKind);
+    const selector = chartState.navKind === 'kana'
+      ? `#kana-chart-grid .chart-cell[data-id="${nextId}"]`
+      : chartState.navKind === 'phrase'
+        ? `#phrase-chart-list .phrase-row-card[data-id="${nextId}"]`
+        : `#jlpt-chart-list .jlpt-card[data-id="${nextId}"]`;
+    const el = $(selector);
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function renderChartDetail(item, kind = chartState.navKind) {
+    if (!item) return;
     const bar = $('#chart-detail-bar');
     bar.hidden = false;
-    $('#detail-hira').textContent = item.hira;
-    $('#detail-kata').textContent = item.kata;
-    $('#detail-romaji').textContent = item.romaji;
-    $('#detail-note').textContent = item.note || '';
 
-    const s = kanaStats[item.id];
-    if (!s || s.attempts === 0) {
-      $('#detail-stats').textContent = '尚未练习 · 点击右侧按钮或下方例词朗读';
-    } else {
-      const acc = Math.round((s.correct / s.attempts) * 100);
-      const avg = Math.round(s.totalMs / s.attempts);
-      $('#detail-stats').textContent = `已练 ${s.attempts} 次 · 准确率 ${acc}% · 平均 ${fmtMs(avg)}`;
-    }
-
+    const kanaPair = $('#detail-kana-pair');
+    const phraseHead = $('#detail-phrase-head');
+    const meaningEl = $('#detail-meaning');
     const exBox = $('#detail-examples');
-    const ex = kanaExamples[item.id];
-    if (ex) {
-      const chips = [];
-      if (ex.hira) {
-        chips.push(`<button type="button" class="ex-chip" data-word="${ex.hira[0]}"><span class="ex-word">${ex.hira[0]}</span><span class="ex-meta">${ex.hira[2]}</span></button>`);
+    const s = kanaStats[item.id];
+
+    if (kind === 'phrase' || kind === 'jlpt') {
+      kanaPair.hidden = true;
+      phraseHead.hidden = false;
+      phraseHead.textContent = item.text || '';
+      $('#detail-romaji').textContent = item.romaji || '';
+      $('#detail-note').textContent = kind === 'phrase' ? (item.note || '') : (item.cat || '');
+      if (item.meaning) {
+        meaningEl.textContent = item.meaning;
+        meaningEl.hidden = false;
+      } else {
+        meaningEl.hidden = true;
       }
-      if (ex.kata) {
-        chips.push(`<button type="button" class="ex-chip" data-word="${ex.kata[0]}"><span class="ex-word">${ex.kata[0]}</span><span class="ex-meta">${ex.kata[2]}</span></button>`);
+      if (!s || s.attempts === 0) {
+        $('#detail-stats').textContent = kind === 'jlpt' ? '点击例句或发音按钮朗读' : '尚未练习 · 点击发音按钮朗读';
+      } else {
+        const acc = Math.round((s.correct / s.attempts) * 100);
+        const avg = Math.round(s.totalMs / s.attempts);
+        $('#detail-stats').textContent = `已练 ${s.attempts} 次 · 准确率 ${acc}% · 平均 ${fmtMs(avg)}`;
       }
-      exBox.innerHTML = chips.join('');
+      if (item.exJp) {
+        exBox.innerHTML = `<button type="button" class="ex-chip" style="grid-column:span 2" data-word="${escHtml(item.exJp)}"><span class="ex-word">${escHtml(item.exJp)}</span>${item.exZh ? `<span class="ex-meta">${escHtml(item.exZh)}</span>` : ''}</button>`;
+      } else {
+        exBox.innerHTML = '';
+      }
     } else {
-      exBox.innerHTML = '';
+      kanaPair.hidden = false;
+      phraseHead.hidden = true;
+      meaningEl.hidden = true;
+      $('#detail-hira').textContent = item.hira;
+      $('#detail-kata').textContent = item.kata;
+      $('#detail-romaji').textContent = item.romaji;
+      $('#detail-note').textContent = item.note || '';
+
+      if (!s || s.attempts === 0) {
+        $('#detail-stats').textContent = '尚未练习 · 点击右侧按钮或下方例词朗读';
+      } else {
+        const acc = Math.round((s.correct / s.attempts) * 100);
+        const avg = Math.round(s.totalMs / s.attempts);
+        $('#detail-stats').textContent = `已练 ${s.attempts} 次 · 准确率 ${acc}% · 平均 ${fmtMs(avg)}`;
+      }
+
+      const ex = kanaExamples[item.id];
+      if (ex) {
+        const chips = [];
+        if (ex.hira) {
+          chips.push(`<button type="button" class="ex-chip" data-word="${escHtml(ex.hira[0])}"><span class="ex-word">${escHtml(ex.hira[0])}</span><span class="ex-meta">${escHtml(ex.hira[2])}</span></button>`);
+        }
+        if (ex.kata) {
+          chips.push(`<button type="button" class="ex-chip" data-word="${escHtml(ex.kata[0])}"><span class="ex-word">${escHtml(ex.kata[0])}</span><span class="ex-meta">${escHtml(ex.kata[2])}</span></button>`);
+        }
+        exBox.innerHTML = chips.join('');
+      } else {
+        exBox.innerHTML = '';
+      }
     }
+
+    const ids = chartState.visibleIds || [];
+    const idx = ids.indexOf(item.id);
+    $('#btn-detail-prev').disabled = idx <= 0;
+    $('#btn-detail-next').disabled = idx === -1 || idx >= ids.length - 1;
+    $('#detail-nav-pos').textContent = idx >= 0 ? `${idx + 1} / ${ids.length}` : '';
   }
 
   // ===== Utilities =====

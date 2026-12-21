@@ -425,7 +425,9 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
       reviewDeck: [],
       reviewIndex: 0,
       reviewRevealed: false,
-      reviewMode: "cloze"
+      reviewMode: "cloze",
+      lookupHistory: [],
+      lookupIndex: -1
     };
 
     function loadJSON(key, fallback) {
@@ -687,12 +689,12 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
       renderDictPanel();
     }
 
-    async function handleWordClick(rawWord, sentence) {
+    async function handleWordClick(rawWord, sentence, fromHistory = false) {
       const clean = normalizeWord(rawWord);
       if (!clean) return;
 
       const existing = state.vocab.find(v => normalizeWord(v.word) === clean);
-      state.selectedWord = {
+      const entryObj = {
         word: rawWord,
         cleanWord: clean,
         sentence: sentence || "",
@@ -703,6 +705,18 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
         note: existing?.note || "",
         error: false
       };
+      if (!fromHistory) {
+        if (state.lookupIndex < state.lookupHistory.length - 1) {
+          state.lookupHistory = state.lookupHistory.slice(0, state.lookupIndex + 1);
+        }
+        const last = state.lookupHistory[state.lookupHistory.length - 1];
+        if (!last || last.cleanWord !== clean) {
+          state.lookupHistory.push({ word: rawWord, cleanWord: clean, sentence: sentence || "" });
+          if (state.lookupHistory.length > 50) state.lookupHistory.shift();
+        }
+        state.lookupIndex = state.lookupHistory.length - 1;
+      }
+      state.selectedWord = entryObj;
 
       document.querySelectorAll(".word-token").forEach(el => {
         el.classList.toggle("word-active", normalizeWord(el.dataset.word) === clean);
@@ -780,6 +794,17 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14"/></svg>
             </button>
           </div>
+          ${state.lookupHistory.length > 1 ? `
+            <div class="flex items-center justify-between text-xs">
+              <button onclick="stepLookupHistory(-1)" ${state.lookupIndex <= 0 ? "disabled" : ""} class="min-h-[34px] px-2.5 rounded-lg border border-theme text-muted-theme hover:opacity-80 disabled:opacity-30 transition">
+                ← 上一个词
+              </button>
+              <span class="text-muted-theme tabular-nums">${state.lookupIndex + 1} / ${state.lookupHistory.length}</span>
+              <button onclick="stepLookupHistory(1)" ${state.lookupIndex >= state.lookupHistory.length - 1 ? "disabled" : ""} class="min-h-[34px] px-2.5 rounded-lg border border-theme text-muted-theme hover:opacity-80 disabled:opacity-30 transition">
+                下一个词 →
+              </button>
+            </div>
+          ` : ""}
 
           <div class="p-3.5 rounded-xl border border-theme surface-card text-sm leading-relaxed">
             ${w.loading ? `<p class="text-muted-theme animate-pulse">正在查询词典释义...</p>` : ""}
@@ -1025,7 +1050,10 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
             <div class="text-4xl mb-3">🎉</div>
             <h3 class="text-xl font-bold mb-2">本轮复习已完成！</h3>
             <p class="text-sm text-muted-theme mb-6">你刚刚巩固了 ${total} 个语境生词，继续保持每天阅读。</p>
-            <button onclick="initReviewDeck()" class="px-5 py-2.5 rounded-xl text-white text-sm font-medium" style="background-color: var(--accent);">再复习一轮</button>
+            <div class="flex items-center justify-center gap-3">
+              <button onclick="handleReviewPrev()" class="px-4 py-2.5 rounded-xl border border-theme text-sm font-medium hover:opacity-80 transition">← 上一张</button>
+              <button onclick="initReviewDeck()" class="px-5 py-2.5 rounded-xl text-white text-sm font-medium" style="background-color: var(--accent);">再复习一轮</button>
+            </div>
           </div>
         `;
         return;
@@ -1089,6 +1117,14 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
           </div>
         </div>
       `;
+    }
+
+    function stepLookupHistory(delta) {
+      const next = state.lookupIndex + delta;
+      if (next < 0 || next >= state.lookupHistory.length) return;
+      state.lookupIndex = next;
+      const item = state.lookupHistory[next];
+      handleWordClick(item.word, item.sentence, true);
     }
 
     function handleReviewPrev() {
