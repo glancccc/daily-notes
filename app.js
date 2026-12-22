@@ -16,6 +16,8 @@
     N1: 'N1',
   };
   const jlptCache = {};
+  const jlptPending = {};
+  const jlptFailed = {};
   const jlptMini = window.JLPT_MINI || {};
   const jlptById = {};
   const jlptIndexes = {};
@@ -24,6 +26,8 @@
   const JLPT_TOTALS_DEFAULT = { N5: 617, N4: 594, N3: 1562, N2: 1655 };
 
   const grammarCache = {};
+  const grammarPending = {};
+  const grammarFailed = {};
   const grammarById = {};
   const GRAMMAR_LEVELS = ['N5', 'N4', 'N3', 'N2'];
   const GRAMMAR_TOTALS_DEFAULT = { N5: 40, N4: 40, N3: 45, N2: 99 };
@@ -78,6 +82,9 @@
   let muted = false;
   let bossActive = false;
   let bossPausedRemainingMs = 0;
+  let bossPausedElapsedMs = null;
+  let bossHadNextTimeout = false;
+  let isStartingQuiz = false;
 
   let chartState = {
     script: 'hira',
@@ -101,6 +108,7 @@
   let jpVoice = null;
   let activeUtterance = null;
   let speechTimer = null;
+  let pulseTimer = null;
   let speechPrimed = false;
   let ttsMissing = false;
   let toastTimer = null;
@@ -192,6 +200,7 @@
 
   function toggleBossScreen(forceState) {
     const next = typeof forceState === 'boolean' ? forceState : !bossActive;
+    if (next === bossActive) return;
     bossActive = next;
     const overlay = $('#boss-overlay');
     overlay.hidden = !next;
@@ -199,12 +208,39 @@
       const now = new Date();
       $('#boss-date').textContent = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-      if (session && !session.finished && session.isTimed && !session.awaitingManualNext && !prevModalState) {
-        bossPausedRemainingMs = Math.max(0, session.endTime - performance.now());
+      if (session && !session.finished && !prevModalState) {
+        const perfNow = performance.now();
+        if (session.nextTimeout) {
+          clearTimeout(session.nextTimeout);
+          session.nextTimeout = null;
+          bossHadNextTimeout = true;
+        }
+        if (session.isTimed && !session.awaitingManualNext) {
+          bossPausedRemainingMs = Math.max(0, session.endTime - perfNow);
+        }
+        if (!session.locked) {
+          bossPausedElapsedMs = session.awaitingAudioStart ? 0 : Math.max(0, perfNow - session.questionStartMs);
+        }
       }
-    } else if (session && !session.finished && session.isTimed && !session.awaitingManualNext && !prevModalState && bossPausedRemainingMs > 0) {
-      session.endTime = performance.now() + bossPausedRemainingMs;
-      bossPausedRemainingMs = 0;
+    } else {
+      if (session && !session.finished && !prevModalState) {
+        const perfNow = performance.now();
+        if (session.isTimed && !session.awaitingManualNext && bossPausedRemainingMs > 0) {
+          session.endTime = perfNow + bossPausedRemainingMs;
+          bossPausedRemainingMs = 0;
+        }
+        if (!session.locked && bossPausedElapsedMs !== null) {
+          session.awaitingAudioStart = false;
+          session.questionStartMs = perfNow - bossPausedElapsedMs;
+          bossPausedElapsedMs = null;
+        }
+        if (bossHadNextTimeout && session.locked && !session.awaitingManualNext) {
+          bossHadNextTimeout = false;
+          advanceAfterAnswer();
+        }
+      }
+      bossPausedElapsedMs = null;
+      bossHadNextTimeout = false;
     }
   }
 
@@ -316,7 +352,19 @@
     el.hidden = false;
   }
 
-  function speakKana(item, onPulse, onStart, force = false) {
+  function getSpeechText(item, hideBlank = false) {
+    if (!item) return '';
+    if (typeof item === 'string') return item;
+    if (item.isGrammar) {
+      if (hideBlank) {
+        return (item.exJp || '').replace(/（\s*）/g, '、') || (item.pattern || '').replace(/〜/g, '');
+      }
+      return item.exFull || (item.pattern || '').replace(/〜/g, '');
+    }
+    return item.text || item.hira || '';
+  }
+
+  function speakKana(item, onPulse, onStart, force = false, hideBlank = false) {
     if (!item || !('speechSynthesis' in window)) {
       if (force) showToast('当前浏览器不支持语音朗读');
       if (onStart) onStart();
@@ -337,9 +385,17 @@
         clearTimeout(speechTimer);
         speechTimer = null;
       }
+      if (pulseTimer) {
+        clearTimeout(pulseTimer);
+        pulseTimer = null;
+      }
 
-      const rawText = typeof item === 'string' ? item : (item.text || item.hira);
+      const rawText = getSpeechText(item, hideBlank);
       const text = rawText.replace(/\s+/g, '');
+      if (!text) {
+        if (onStart) onStart();
+        return;
+      }
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'ja-JP';
       if (jpVoice) utter.voice = jpVoice;
@@ -357,6 +413,14 @@
         }
       };
 
+      const stopPulse = () => {
+        if (pulseTimer) {
+          clearTimeout(pulseTimer);
+          pulseTimer = null;
+        }
+        if (onPulse) onPulse(false);
+      };
+
       utter.onstart = () => {
         notifyStart();
         if (onPulse) onPulse(true);
@@ -366,14 +430,17 @@
         onPulse(true);
         utter.onend = () => {
           activeUtterance = null;
-          onPulse(false);
+          stopPulse();
         };
         utter.onerror = () => {
           activeUtterance = null;
           notifyStart();
-          onPulse(false);
+          stopPulse();
         };
-        setTimeout(() => onPulse(false), 1400);
+        pulseTimer = setTimeout(() => {
+          pulseTimer = null;
+          onPulse(false);
+        }, 1400);
       } else {
         utter.onend = () => { activeUtterance = null; };
         utter.onerror = () => {
@@ -581,6 +648,7 @@
     if (badge) {
       badge.textContent = totalDue > 0 ? `待复习 ${totalDue}` : '今日新词 20';
     }
+    return { dueVocabCount, dueGrammarCount };
   }
 
   // ===== Mastery Helpers =====
@@ -609,48 +677,40 @@
       .map((e) => e.id);
   }
 
-  function getAllLoadedPhraseItems() {
-    return [
-      ...phrases,
-      ...rfVocabItems,
-      ...Object.values(jlptById),
-    ];
-  }
-
   function getWeakPhraseIds() {
-    return getAllLoadedPhraseItems()
-      .filter((p) => {
-        const s = kanaStats[p.id];
-        if (!s || s.attempts === 0) return false;
-        const acc = s.correct / s.attempts;
-        const avgMs = s.totalMs / s.attempts;
-        return acc < 0.8 || avgMs > 3200 || s.lastWrong;
-      })
-      .map((p) => p.id);
+    return Object.keys(kanaStats).filter((id) => {
+      const s = kanaStats[id];
+      if (!s || s.attempts === 0) return false;
+      if (!resolvePhraseById(id)) return false;
+      const acc = s.correct / s.attempts;
+      const avgMs = s.totalMs / s.attempts;
+      return acc < 0.8 || avgMs > 3200 || s.lastWrong;
+    });
   }
 
   function getDuePhraseIds() {
-    return getAllLoadedPhraseItems()
-      .filter((p) => isItemDue(p.id, 3000))
-      .map((p) => p.id);
+    return Object.keys(kanaStats).filter((id) => {
+      if (!resolvePhraseById(id)) return false;
+      return isItemDue(id, 3000);
+    });
   }
 
   function getWeakGrammarIds() {
-    return Object.values(grammarById)
-      .filter((g) => {
-        const s = kanaStats[g.id];
-        if (!s || s.attempts === 0) return false;
-        const acc = s.correct / s.attempts;
-        const avgMs = s.totalMs / s.attempts;
-        return acc < 0.8 || avgMs > 4200 || s.lastWrong;
-      })
-      .map((g) => g.id);
+    return Object.keys(kanaStats).filter((id) => {
+      const s = kanaStats[id];
+      if (!s || s.attempts === 0) return false;
+      if (!grammarById[id]) return false;
+      const acc = s.correct / s.attempts;
+      const avgMs = s.totalMs / s.attempts;
+      return acc < 0.8 || avgMs > 4200 || s.lastWrong;
+    });
   }
 
   function getDueGrammarIds() {
-    return Object.values(grammarById)
-      .filter((g) => isItemDue(g.id, 4000))
-      .map((g) => g.id);
+    return Object.keys(kanaStats).filter((id) => {
+      if (!grammarById[id]) return false;
+      return isItemDue(id, 4000);
+    });
   }
 
   function resolvePhraseById(id) {
@@ -723,7 +783,7 @@
       $('#home-avg-ms').textContent = '--';
     }
 
-    renderRoadmap();
+    const { dueVocabCount, dueGrammarCount } = renderRoadmap();
 
     const isKana = settings.kind === 'kana';
     const isPhrase = settings.kind === 'phrase';
@@ -784,10 +844,10 @@
 
     $('#weak-count-label').textContent = getWeakKanaIds().length;
     $('#weak-phrase-count-label').textContent = getWeakPhraseIds().length;
-    $('#due-phrase-count-label').textContent = getDuePhraseIds().length;
+    $('#due-phrase-count-label').textContent = dueVocabCount;
     $('#rf-vocab-count-label').textContent = rfVocabItems.length;
     $('#weak-grammar-count-label').textContent = getWeakGrammarIds().length;
-    $('#due-grammar-count-label').textContent = getDueGrammarIds().length;
+    $('#due-grammar-count-label').textContent = dueGrammarCount;
 
     // Row picker
     renderRowChips();
@@ -806,33 +866,47 @@
     const startBtn = $('#btn-start');
 
     if (isPhrase) {
+      let missing = [];
       if (!settings.phrasePreset) {
-        const missing = JLPT_LEVELS.filter((l) => settings.phraseCats.includes(l) && !jlptCache[l]);
+        missing = JLPT_LEVELS.filter((l) => settings.phraseCats.includes(l) && !jlptCache[l] && !jlptPending[l] && !jlptFailed[l]);
         if (missing.length) {
           Promise.all(missing.map((l) => loadJlptLevel(l))).then(() => renderHome());
         }
       }
       const pBadge = $('#phrase-pool-badge');
       if (pool.length === 0) {
-        const loadingJlpt = !settings.phrasePreset && JLPT_LEVELS.some((l) => settings.phraseCats.includes(l) && !jlptCache[l]);
-        pBadge.textContent = loadingJlpt ? '正在加载...' : (settings.phrasePreset === 'weak' ? '暂无薄弱词句' : settings.phrasePreset === 'due' ? '暂无到期复习' : '请选择范围');
-        startBtn.disabled = true;
+        const loadingJlpt = !settings.phrasePreset && (missing.length > 0 || JLPT_LEVELS.some((l) => settings.phraseCats.includes(l) && jlptPending[l]));
+        const failedJlpt = !settings.phrasePreset && !loadingJlpt && JLPT_LEVELS.some((l) => settings.phraseCats.includes(l) && jlptFailed[l]);
+        if (failedJlpt) {
+          pBadge.textContent = '加载失败，点开始重试';
+          startBtn.disabled = false;
+        } else {
+          pBadge.textContent = loadingJlpt ? '正在加载...' : (settings.phrasePreset === 'weak' ? '暂无薄弱词句' : settings.phrasePreset === 'due' ? '暂无到期复习' : '请选择范围');
+          startBtn.disabled = true;
+        }
       } else {
         pBadge.textContent = `${pool.length} 个词句`;
         startBtn.disabled = false;
       }
     } else if (isGrammar) {
+      let missing = [];
       if (!settings.grammarPreset) {
-        const missing = GRAMMAR_LEVELS.filter((l) => settings.grammarCats.includes(l) && !grammarCache[l]);
+        missing = GRAMMAR_LEVELS.filter((l) => settings.grammarCats.includes(l) && !grammarCache[l] && !grammarPending[l] && !grammarFailed[l]);
         if (missing.length) {
           Promise.all(missing.map((l) => loadGrammarLevel(l))).then(() => renderHome());
         }
       }
       const gBadge = $('#grammar-pool-badge');
       if (pool.length === 0) {
-        const loadingGram = !settings.grammarPreset && GRAMMAR_LEVELS.some((l) => settings.grammarCats.includes(l) && !grammarCache[l]);
-        gBadge.textContent = loadingGram ? '正在加载...' : (settings.grammarPreset === 'weak' ? '暂无薄弱文法' : settings.grammarPreset === 'due' ? '暂无到期文法' : '请选择范围');
-        startBtn.disabled = true;
+        const loadingGram = !settings.grammarPreset && (missing.length > 0 || GRAMMAR_LEVELS.some((l) => settings.grammarCats.includes(l) && grammarPending[l]));
+        const failedGram = !settings.grammarPreset && !loadingGram && GRAMMAR_LEVELS.some((l) => settings.grammarCats.includes(l) && grammarFailed[l]);
+        if (failedGram) {
+          gBadge.textContent = '加载失败，点开始重试';
+          startBtn.disabled = false;
+        } else {
+          gBadge.textContent = loadingGram ? '正在加载...' : (settings.grammarPreset === 'weak' ? '暂无薄弱文法' : settings.grammarPreset === 'due' ? '暂无到期文法' : '请选择范围');
+          startBtn.disabled = true;
+        }
       } else {
         gBadge.textContent = `${pool.length} 条文法`;
         startBtn.disabled = false;
@@ -889,8 +963,16 @@
     $('#btn-theme').addEventListener('click', toggleTheme);
 
     // Boss Key triggers
+    const handleBossKeyActivate = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggleBossScreen(true);
+      }
+    };
     $('#brand-boss-trigger').addEventListener('click', () => toggleBossScreen(true));
+    $('#brand-boss-trigger').addEventListener('keydown', handleBossKeyActivate);
     $('#chart-boss-trigger').addEventListener('click', () => toggleBossScreen(true));
+    $('#chart-boss-trigger').addEventListener('keydown', handleBossKeyActivate);
     $('#btn-boss-key').addEventListener('click', () => toggleBossScreen(true));
     $('#btn-boss-back').addEventListener('click', () => toggleBossScreen(false));
 
@@ -949,51 +1031,66 @@
     });
 
     // Daily N2 SRS Missions
-    $('#btn-daily-srs').addEventListener('click', async () => {
-      ensureAudioCtx();
-      primeSpeech();
-      showToast('正在准备今日 N2 词汇任务...');
-      await Promise.all(N2_ROADMAP_LEVELS.map((l) => loadJlptLevel(l)));
-      syncReadflowVocab();
-      const allN2Path = [
-        ...rfVocabItems,
-        ...N2_ROADMAP_LEVELS.flatMap((l) => jlptCache[l] || []),
-      ];
-      const due = allN2Path.filter((it) => isItemDue(it.id, 3000));
-      const fresh = allN2Path.filter((it) => !kanaStats[it.id] || kanaStats[it.id].attempts === 0);
-      const missionPool = [
-        ...due.slice(0, 35),
-        ...fresh.slice(0, DAILY_NEW_LIMIT),
-      ];
-      const finalPool = missionPool.length > 0 ? missionPool : shuffle(allN2Path).slice(0, 25);
-      settings.kind = 'phrase';
-      if (settings.phraseMode === 'p_listen') settings.phraseMode = 'p_meaning';
-      saveSettings();
-      startQuiz(finalPool, 'phrase');
-    });
+    const launchDailyVocabSrs = async () => {
+      if (isStartingQuiz) return;
+      isStartingQuiz = true;
+      try {
+        ensureAudioCtx();
+        primeSpeech();
+        showToast('正在准备今日 N2 词汇任务...');
+        await Promise.all(N2_ROADMAP_LEVELS.map((l) => loadJlptLevel(l)));
+        syncReadflowVocab();
+        const allN2Path = [
+          ...rfVocabItems,
+          ...N2_ROADMAP_LEVELS.flatMap((l) => jlptCache[l] || []),
+        ];
+        const due = allN2Path.filter((it) => isItemDue(it.id, 3000));
+        const fresh = allN2Path.filter((it) => !kanaStats[it.id] || kanaStats[it.id].attempts === 0);
+        const missionPool = [
+          ...due.slice(0, 35),
+          ...fresh.slice(0, DAILY_NEW_LIMIT),
+        ];
+        const finalPool = missionPool.length > 0 ? missionPool : shuffle(allN2Path).slice(0, 25);
+        settings.kind = 'phrase';
+        if (settings.phraseMode === 'p_listen') settings.phraseMode = 'p_meaning';
+        saveSettings();
+        startQuiz(finalPool, 'phrase', launchDailyVocabSrs);
+      } finally {
+        isStartingQuiz = false;
+      }
+    };
+    $('#btn-daily-srs').addEventListener('click', launchDailyVocabSrs);
 
-    $('#btn-daily-grammar-srs').addEventListener('click', async () => {
-      ensureAudioCtx();
-      primeSpeech();
-      showToast('正在准备今日 N5–N2 文法任务...');
-      await Promise.all(GRAMMAR_LEVELS.map((l) => loadGrammarLevel(l)));
-      const allGram = GRAMMAR_LEVELS.flatMap((l) => grammarCache[l] || []);
-      const due = allGram.filter((it) => isItemDue(it.id, 4000));
-      const fresh = allGram.filter((it) => !kanaStats[it.id] || kanaStats[it.id].attempts === 0);
-      const missionPool = [
-        ...due.slice(0, 25),
-        ...fresh.slice(0, 15),
-      ];
-      const finalPool = missionPool.length > 0 ? missionPool : shuffle(allGram).slice(0, 20);
-      settings.kind = 'grammar';
-      saveSettings();
-      startQuiz(finalPool, 'grammar');
-    });
+    const launchDailyGrammarSrs = async () => {
+      if (isStartingQuiz) return;
+      isStartingQuiz = true;
+      try {
+        ensureAudioCtx();
+        primeSpeech();
+        showToast('正在准备今日 N5–N2 文法任务...');
+        await Promise.all(GRAMMAR_LEVELS.map((l) => loadGrammarLevel(l)));
+        const allGram = GRAMMAR_LEVELS.flatMap((l) => grammarCache[l] || []);
+        const due = allGram.filter((it) => isItemDue(it.id, 4000));
+        const fresh = allGram.filter((it) => !kanaStats[it.id] || kanaStats[it.id].attempts === 0);
+        const missionPool = [
+          ...due.slice(0, 25),
+          ...fresh.slice(0, 15),
+        ];
+        const finalPool = missionPool.length > 0 ? missionPool : shuffle(allGram).slice(0, 20);
+        settings.kind = 'grammar';
+        saveSettings();
+        startQuiz(finalPool, 'grammar', launchDailyGrammarSrs);
+      } finally {
+        isStartingQuiz = false;
+      }
+    };
+    $('#btn-daily-grammar-srs').addEventListener('click', launchDailyGrammarSrs);
 
     // Phrase Scope chips
     $$('#phrase-scope-chips [data-pcat]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const cat = btn.dataset.pcat;
+        delete jlptFailed[cat];
         if (settings.phrasePreset) {
           settings.phrasePreset = null;
           settings.phraseCats = [cat];
@@ -1032,6 +1129,7 @@
     $$('#grammar-scope-chips [data-gcat]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const cat = btn.dataset.gcat;
+        delete grammarFailed[cat];
         if (settings.grammarPreset) {
           settings.grammarPreset = null;
           settings.grammarCats = [cat];
@@ -1176,22 +1274,30 @@
 
     // Start Quiz
     $('#btn-start').addEventListener('click', async () => {
-      ensureAudioCtx();
-      if (isListenModeActive()) {
-        muted = false;
-        $('#btn-quiz-sound').classList.remove('muted');
-      } else {
-        primeSpeech();
+      if (isStartingQuiz) return;
+      isStartingQuiz = true;
+      try {
+        ensureAudioCtx();
+        if (isListenModeActive()) {
+          muted = false;
+          $('#btn-quiz-sound').classList.remove('muted');
+        } else {
+          primeSpeech();
+        }
+        if (settings.kind === 'phrase' && !settings.phrasePreset) {
+          const missing = JLPT_LEVELS.filter((l) => settings.phraseCats.includes(l) && !jlptCache[l]);
+          missing.forEach((l) => delete jlptFailed[l]);
+          if (missing.length) await Promise.all(missing.map((l) => loadJlptLevel(l)));
+        }
+        if (settings.kind === 'grammar' && !settings.grammarPreset) {
+          const missing = GRAMMAR_LEVELS.filter((l) => settings.grammarCats.includes(l) && !grammarCache[l]);
+          missing.forEach((l) => delete grammarFailed[l]);
+          if (missing.length) await Promise.all(missing.map((l) => loadGrammarLevel(l)));
+        }
+        startQuiz(getActivePool());
+      } finally {
+        isStartingQuiz = false;
       }
-      if (settings.kind === 'phrase' && !settings.phrasePreset) {
-        const missing = JLPT_LEVELS.filter((l) => settings.phraseCats.includes(l) && !jlptCache[l]);
-        if (missing.length) await Promise.all(missing.map((l) => loadJlptLevel(l)));
-      }
-      if (settings.kind === 'grammar' && !settings.grammarPreset) {
-        const missing = GRAMMAR_LEVELS.filter((l) => settings.grammarCats.includes(l) && !grammarCache[l]);
-        if (missing.length) await Promise.all(missing.map((l) => loadGrammarLevel(l)));
-      }
-      startQuiz(getActivePool());
     });
 
     // Quiz controls
@@ -1220,7 +1326,8 @@
 
     $('#btn-prompt-speak').addEventListener('click', () => {
       if (session && session.current) {
-        speakKana(session.current.item, pulseAudioRing, null, true);
+        const hideBlank = session.kind === 'grammar' && session.mode === 'g_cloze' && !session.locked;
+        speakKana(session.current.item, pulseAudioRing, null, true, hideBlank);
       }
     });
 
@@ -1319,6 +1426,10 @@
       } else {
         primeSpeech();
       }
+      if (session && typeof session.retryFn === 'function') {
+        session.retryFn();
+        return;
+      }
       let pool = getActivePool();
       if (pool.length === 0 && session && session.pool && session.pool.length > 0) {
         pool = session.pool;
@@ -1342,7 +1453,8 @@
           : (id) => byId[id];
       const weakIds = session?.reviewIds || [];
       const pool = weakIds.map(lookup).filter(Boolean);
-      if (pool.length > 0) startQuiz(pool, kind);
+      const retryFn = session?.retryFn || null;
+      if (pool.length > 0) startQuiz(pool, kind, retryFn);
     });
 
     // Chart controls
@@ -1400,10 +1512,15 @@
       });
     });
 
+    let jlptSearchTimer = null;
     $('#jlpt-search').addEventListener('input', (e) => {
-      chartState.jlptQuery = e.target.value.trim().toLowerCase();
-      chartState.jlptLimit = 40;
-      renderJlptList();
+      const val = e.target.value.trim().toLowerCase();
+      clearTimeout(jlptSearchTimer);
+      jlptSearchTimer = setTimeout(() => {
+        chartState.jlptQuery = val;
+        chartState.jlptLimit = 40;
+        renderJlptList();
+      }, 120);
     });
 
     $$('#grammar-lvl-seg .seg-btn').forEach((btn) => {
@@ -1417,10 +1534,15 @@
       });
     });
 
+    let grammarSearchTimer = null;
     $('#grammar-search').addEventListener('input', (e) => {
-      chartState.grammarQuery = e.target.value.trim().toLowerCase();
-      chartState.grammarLimit = 40;
-      renderGrammarList();
+      const val = e.target.value.trim().toLowerCase();
+      clearTimeout(grammarSearchTimer);
+      grammarSearchTimer = setTimeout(() => {
+        chartState.grammarQuery = val;
+        chartState.grammarLimit = 40;
+        renderGrammarList();
+      }, 120);
     });
 
     $('#btn-jlpt-more').addEventListener('click', () => {
@@ -1475,75 +1597,99 @@
       }
     });
 
-    $('#btn-drill-jlpt').addEventListener('click', async () => {
-      ensureAudioCtx();
-      const lvl = chartState.jlptLevel;
-      const items = await loadJlptLevel(lvl);
-      if (!items.length) {
-        showToast('暂无本级数据');
-        return;
+    const launchJlptDrill = async (lvl = chartState.jlptLevel) => {
+      if (isStartingQuiz) return;
+      isStartingQuiz = true;
+      try {
+        ensureAudioCtx();
+        const items = await loadJlptLevel(lvl);
+        if (!items.length) {
+          showToast('暂无本级数据');
+          return;
+        }
+        // Prioritize due/unpracticed items first for structured progression
+        const due = items.filter((it) => isItemDue(it.id, 3000));
+        const fresh = items.filter((it) => !kanaStats[it.id] || kanaStats[it.id].attempts === 0);
+        const pool = (due.length || fresh.length)
+          ? [...due.slice(0, 25), ...fresh.slice(0, 25)].slice(0, 40)
+          : shuffle(items).slice(0, 40);
+        settings.kind = 'phrase';
+        saveSettings();
+        primeSpeech();
+        startQuiz(pool, 'phrase', () => launchJlptDrill(lvl));
+      } finally {
+        isStartingQuiz = false;
       }
-      // Prioritize due/unpracticed items first for structured progression
-      const due = items.filter((it) => isItemDue(it.id, 3000));
-      const fresh = items.filter((it) => !kanaStats[it.id] || kanaStats[it.id].attempts === 0);
-      const pool = (due.length || fresh.length)
-        ? [...due.slice(0, 25), ...fresh.slice(0, 25)].slice(0, 40)
-        : shuffle(items).slice(0, 40);
-      settings.kind = 'phrase';
-      saveSettings();
-      primeSpeech();
-      startQuiz(pool, 'phrase');
-    });
+    };
+    $('#btn-drill-jlpt').addEventListener('click', () => launchJlptDrill(chartState.jlptLevel));
 
-    $('#btn-drill-jlpt-weak').addEventListener('click', async () => {
-      ensureAudioCtx();
-      const lvl = chartState.jlptLevel;
-      const items = await loadJlptLevel(lvl);
-      const weak = items.filter((it) => {
-        const m = getMasteryLevel(it.id);
-        return m === 'weak' || isItemDue(it.id, 3000);
-      });
-      if (!weak.length) {
-        showToast(`${lvl} 暂无薄弱或到期词汇！`);
-        return;
+    const launchJlptWeakDrill = async (lvl = chartState.jlptLevel) => {
+      if (isStartingQuiz) return;
+      isStartingQuiz = true;
+      try {
+        ensureAudioCtx();
+        const items = await loadJlptLevel(lvl);
+        const weak = items.filter((it) => {
+          const m = getMasteryLevel(it.id);
+          return m === 'weak' || isItemDue(it.id, 3000);
+        });
+        if (!weak.length) {
+          showToast(`${lvl} 暂无薄弱或到期词汇！`);
+          return;
+        }
+        settings.kind = 'phrase';
+        saveSettings();
+        primeSpeech();
+        startQuiz(weak.slice(0, 50), 'phrase', () => launchJlptWeakDrill(lvl));
+      } finally {
+        isStartingQuiz = false;
       }
-      settings.kind = 'phrase';
-      saveSettings();
-      primeSpeech();
-      startQuiz(weak.slice(0, 50), 'phrase');
-    });
+    };
+    $('#btn-drill-jlpt-weak').addEventListener('click', () => launchJlptWeakDrill(chartState.jlptLevel));
 
-    $('#btn-drill-grammar').addEventListener('click', async () => {
-      ensureAudioCtx();
-      const lvl = chartState.grammarLevel;
-      const items = await loadGrammarLevel(lvl);
-      if (!items.length) {
-        showToast('暂无本级文法数据');
-        return;
+    const launchGrammarDrill = async (lvl = chartState.grammarLevel) => {
+      if (isStartingQuiz) return;
+      isStartingQuiz = true;
+      try {
+        ensureAudioCtx();
+        const items = await loadGrammarLevel(lvl);
+        if (!items.length) {
+          showToast('暂无本级文法数据');
+          return;
+        }
+        settings.kind = 'grammar';
+        saveSettings();
+        primeSpeech();
+        startQuiz(shuffle(items).slice(0, 30), 'grammar', () => launchGrammarDrill(lvl));
+      } finally {
+        isStartingQuiz = false;
       }
-      settings.kind = 'grammar';
-      saveSettings();
-      primeSpeech();
-      startQuiz(shuffle(items).slice(0, 30), 'grammar');
-    });
+    };
+    $('#btn-drill-grammar').addEventListener('click', () => launchGrammarDrill(chartState.grammarLevel));
 
-    $('#btn-drill-grammar-weak').addEventListener('click', async () => {
-      ensureAudioCtx();
-      const lvl = chartState.grammarLevel;
-      const items = await loadGrammarLevel(lvl);
-      const weak = items.filter((it) => {
-        const m = getMasteryLevel(it.id);
-        return m === 'weak' || isItemDue(it.id, 4000);
-      });
-      if (!weak.length) {
-        showToast(`${lvl} 暂无薄弱或到期文法！`);
-        return;
+    const launchGrammarWeakDrill = async (lvl = chartState.grammarLevel) => {
+      if (isStartingQuiz) return;
+      isStartingQuiz = true;
+      try {
+        ensureAudioCtx();
+        const items = await loadGrammarLevel(lvl);
+        const weak = items.filter((it) => {
+          const m = getMasteryLevel(it.id);
+          return m === 'weak' || isItemDue(it.id, 4000);
+        });
+        if (!weak.length) {
+          showToast(`${lvl} 暂无薄弱或到期文法！`);
+          return;
+        }
+        settings.kind = 'grammar';
+        saveSettings();
+        primeSpeech();
+        startQuiz(weak, 'grammar', () => launchGrammarWeakDrill(lvl));
+      } finally {
+        isStartingQuiz = false;
       }
-      settings.kind = 'grammar';
-      saveSettings();
-      primeSpeech();
-      startQuiz(weak, 'grammar');
-    });
+    };
+    $('#btn-drill-grammar-weak').addEventListener('click', () => launchGrammarWeakDrill(chartState.grammarLevel));
 
     $('#phrase-chart-list').addEventListener('click', (e) => {
       const card = e.target.closest('.phrase-row-card');
@@ -1738,6 +1884,25 @@
 
     // Keyboard shortcuts (desktop convenience)
     window.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const backupModal = $('#backup-modal');
+      if (backupModal && !backupModal.hidden) {
+        if (e.key === 'Escape') {
+          backupModal.hidden = true;
+        }
+        return;
+      }
+
+      const tag = (e.target && e.target.tagName) || '';
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!(e.target && e.target.isContentEditable);
+      if (isTyping) {
+        if (e.key === 'Escape' && e.target && typeof e.target.blur === 'function') {
+          e.target.blur();
+        }
+        return;
+      }
+
       if (e.key.toLowerCase() === 'b' || (e.key === 'Tab' && views.quiz.classList.contains('active'))) {
         e.preventDefault();
         toggleBossScreen();
@@ -1778,7 +1943,7 @@
           const idx = Number(e.key) - 1;
           if (session.awaitingManualNext) {
             const btn = $$('.choice-btn')[idx];
-            if (btn) inspectOptionAudio(idx, btn);
+            if (btn && !btn.hidden) inspectOptionAudio(idx, btn);
           } else {
             handleAnswer(idx);
           }
@@ -1790,7 +1955,10 @@
           openPrevModal('recent');
         } else if (e.key === ' ' || e.key.toLowerCase() === 'r') {
           e.preventDefault();
-          if (session.current) speakKana(session.current.item, pulseAudioRing, null, true);
+          if (session.current) {
+            const hideBlank = session.kind === 'grammar' && session.mode === 'g_cloze' && !session.locked;
+            speakKana(session.current.item, pulseAudioRing, null, true, hideBlank);
+          }
         } else if (e.key === 'Escape') {
           $('#btn-quiz-exit').click();
         }
@@ -1810,13 +1978,14 @@
           updateChartSelection();
         }
       } else if (views.home.classList.contains('active') && e.key === 'Enter') {
+        if (e.target && e.target.closest('button, a, input, label, [role="button"]')) return;
         if (!$('#btn-start').disabled) $('#btn-start').click();
       }
     });
   }
 
   // ===== Quiz Engine =====
-  function startQuiz(pool, kindOverride = null) {
+  function startQuiz(pool, kindOverride = null, retryFn = null) {
     if (!pool || pool.length === 0) {
       showToast('练习范围为空，请先选择内容');
       return;
@@ -1832,9 +2001,9 @@
 
     if (isPhrase && mode === 'p_romaji') {
       const hasReadingDiff = activePool.filter((p) => p.text && p.romaji && p.text !== p.romaji);
-      if (hasReadingDiff.length >= 4) {
+      if (hasReadingDiff.length >= 1) {
         activePool = hasReadingDiff;
-      } else if (hasReadingDiff.length === 0) {
+      } else {
         mode = 'p_meaning';
         showToast('所选范围均为纯假名/外来语，已自动切为「看词选义」');
       }
@@ -1858,6 +2027,7 @@
       kind,
       pool: activePool,
       mode,
+      retryFn: typeof retryFn === 'function' ? retryFn : null,
       script: settings.script,
       isTimed,
       timeLimitMs: timeLimitSec * 1000,
@@ -2104,9 +2274,20 @@
     const sameCatPool = shuffle(session.pool.filter((p) => p.cat === target.cat));
     const isJlpt = target.isJlpt;
     const sameCatAll = isJlpt ? [] : shuffle(phrases.filter((p) => p.cat === target.cat));
+    let sameJlptAll = [];
+    if (isJlpt && jlptCache[target.cat]) {
+      const cached = jlptCache[target.cat];
+      if (mode === 'p_romaji') {
+        const diffReading = shuffle(cached.filter((p) => p.text && p.romaji && p.text !== p.romaji));
+        const rest = shuffle(cached.filter((p) => !p.text || !p.romaji || p.text === p.romaji));
+        sameJlptAll = [...diffReading, ...rest];
+      } else {
+        sameJlptAll = shuffle(cached);
+      }
+    }
     const byLenAll = isJlpt ? shuffle(session.pool) : shuffle(phrases.filter((p) => Math.abs(p.text.length - target.text.length) <= 2));
 
-    for (const c of [...smartCands, ...sameTypePool, ...sameCatPool, ...sameCatAll, ...byLenAll, ...shuffle(phrases)]) {
+    for (const c of [...smartCands, ...sameTypePool, ...sameCatPool, ...sameCatAll, ...sameJlptAll, ...byLenAll, ...shuffle(phrases)]) {
       if (result.length >= count) break;
       tryAdd(c);
     }
@@ -2114,6 +2295,7 @@
   }
 
   function generateGrammarChoices(target, mode) {
+    const allGrammarEntries = Object.values(grammarById);
     if (mode === 'g_cloze') {
       const used = new Set([target.answer]);
       const opts = [{ id: target.id, label: target.answer, isCorrect: true, item: target }];
@@ -2122,13 +2304,17 @@
         if (opts.length >= 4) break;
         if (lbl && !used.has(lbl)) {
           used.add(lbl);
-          opts.push({ id: `${target.id}_d_${opts.length}`, label: lbl, isCorrect: false, item: target });
+          const matched = allGrammarEntries.find(
+            (g) => g.id !== target.id && (g.answer === lbl || (g.pattern || '').replace(/〜/g, '') === lbl)
+          ) || null;
+          opts.push({ id: `${target.id}_d_${opts.length}`, label: lbl, isCorrect: false, item: matched });
         }
       }
       if (opts.length < 4) {
-        for (const g of shuffle(session.pool)) {
+        const fallback = [...shuffle(session.pool), ...shuffle(grammarCache[target.level] || []), ...shuffle(allGrammarEntries)];
+        for (const g of fallback) {
           if (opts.length >= 4) break;
-          if (!used.has(g.answer)) {
+          if (g.answer && !used.has(g.answer)) {
             used.add(g.answer);
             opts.push({ id: g.id, label: g.answer, isCorrect: false, item: g });
           }
@@ -2141,8 +2327,8 @@
     if (mode === 'g_conn') {
       const used = new Set([target.connection]);
       const opts = [{ id: target.id, label: target.connection, isCorrect: true, item: target }];
-      const sameLvl = shuffle((grammarCache[target.level] || session.pool));
-      for (const g of sameLvl) {
+      const fallback = [...shuffle(grammarCache[target.level] || []), ...shuffle(session.pool), ...shuffle(allGrammarEntries)];
+      for (const g of fallback) {
         if (opts.length >= 4) break;
         if (g.connection && !used.has(g.connection)) {
           used.add(g.connection);
@@ -2157,7 +2343,7 @@
     const used = new Set([target.meaning]);
     const opts = [{ id: target.id, label: target.meaning, isCorrect: true, item: target }];
     const sameGroup = shuffle(session.pool.filter((g) => g.group === target.group));
-    const rest = shuffle(Object.values(grammarById));
+    const rest = shuffle(allGrammarEntries);
     for (const g of [...sameGroup, ...session.pool, ...rest]) {
       if (opts.length >= 4) break;
       if (g.meaning && !used.has(g.meaning)) {
@@ -2342,8 +2528,16 @@
 
     // Render 4 choices
     const btns = $$('.choice-btn');
-    options.forEach((opt, idx) => {
-      const btn = btns[idx];
+    btns.forEach((btn, idx) => {
+      if (idx >= options.length) {
+        btn.hidden = true;
+        btn.disabled = true;
+        btn.textContent = '';
+        btn.className = 'choice-btn';
+        return;
+      }
+      const opt = options[idx];
+      btn.hidden = false;
       btn.disabled = false;
       btn.className = 'choice-btn';
 
@@ -2380,6 +2574,7 @@
 
   function handleAnswer(choiceIndex) {
     if (!session || session.locked || session.finished || !session.current) return;
+    if (choiceIndex < 0 || choiceIndex >= session.current.options.length) return;
     session.locked = true;
 
     const elapsedMs = Math.round(performance.now() - session.questionStartMs);
@@ -2405,17 +2600,29 @@
 
     // Record history (current round + cross-round recent history)
     const chosenOpt = options[choiceIndex];
+    const { distractors: _omitDistractors, ...slimItem } = item;
+    const slimChosen = chosenOpt
+      ? {
+          id: chosenOpt.id,
+          label: chosenOpt.label,
+          text: chosenOpt.text,
+          hira: chosenOpt.hira,
+          kata: chosenOpt.kata,
+          romaji: chosenOpt.romaji,
+          pattern: chosenOpt.pattern,
+        }
+      : null;
     const histEntry = {
       id: item.id,
       kind: session.kind,
       mode: session.mode,
-      item,
+      item: slimItem,
       promptScript,
       answerScript: session.current.answerScript,
       correct: isCorrect,
       ms: elapsedMs,
       chosenId: chosenOpt.id,
-      chosen: chosenOpt,
+      chosen: slimChosen,
       isListen: !!session.current.isListen,
     };
     session.history.push(histEntry);
@@ -2439,8 +2646,10 @@
     basePrev.totalMs += Math.min(elapsedMs, 8000);
     kanaStats[item.id] = updateSrsStat(basePrev, isCorrect, elapsedMs, slowMs);
     saveJSON(STORAGE_KEYS.stats, kanaStats);
-    updateProgressCache();
 
+    if (dailyStats.date !== todayKey()) {
+      dailyStats = { date: todayKey(), count: 0, correct: 0, totalMs: 0 };
+    }
     dailyStats.count += 1;
     if (isCorrect) dailyStats.correct += 1;
     dailyStats.totalMs += Math.min(elapsedMs, 8000);
@@ -2625,9 +2834,17 @@
     const isCorrectOpt = idx === session.current.correctIndex;
     feedback.className = `feedback-text ${isCorrectOpt ? 'ok' : 'bad'}`;
     if (isGrammar) {
-      const gItem = opt.item || session.current.item;
-      feedback.textContent = `${opt.label}：${gItem.meaning || ''}${isCorrectOpt ? ' ✓ 正确' : ''}`;
-      speakKana(gItem, null, null, true);
+      if (isCorrectOpt) {
+        const gItem = session.current.item;
+        feedback.textContent = `${opt.label}：${gItem.meaning || ''} ✓ 正确`;
+        speakKana(gItem, null, null, true);
+      } else if (opt.item) {
+        feedback.textContent = `${opt.label}：${opt.item.meaning || ''}`;
+        speakKana(opt.item, null, null, true);
+      } else {
+        feedback.textContent = `干扰项：${opt.label}`;
+        speakKana(opt.label.replace(/〜/g, ''), null, null, true);
+      }
       return;
     }
     if (isPhrase) {
@@ -2914,7 +3131,11 @@
     const totalMs = hist.reduce((sum, h) => sum + h.ms, 0);
     const avgMs = Math.round(totalMs / total);
     const fastMs = Math.min(...hist.map((h) => h.ms));
-    const reflexCount = hist.filter((h) => h.correct && h.ms < 650).length;
+    const isPhrase = session.kind === 'phrase';
+    const isGrammar = session.kind === 'grammar';
+    const reflexMs = isGrammar ? 2200 : isPhrase ? 1400 : 650;
+    const reflexLabelText = isGrammar ? '速答占比 (<2.2s)' : isPhrase ? '速答占比 (<1.4s)' : '瞬反占比 (<650ms)';
+    const reflexCount = hist.filter((h) => h.correct && h.ms < reflexMs).length;
     const reflexPct = Math.round((reflexCount / total) * 100);
 
     $('#sum-acc').textContent = `${acc}%`;
@@ -2923,9 +3144,9 @@
     $('#sum-fast-ms').textContent = fmtMs(fastMs);
     $('#sum-streak').textContent = session.bestStreak;
     $('#sum-reflex').textContent = `${reflexPct}% (${reflexCount}题)`;
+    const reflexLblEl = $('#sum-reflex-lbl');
+    if (reflexLblEl) reflexLblEl.textContent = reflexLabelText;
 
-    const isPhrase = session.kind === 'phrase';
-    const isGrammar = session.kind === 'grammar';
     const modeLabel = {
       visual: '看字选音',
       listen: '听音选字',
@@ -2946,9 +3167,10 @@
         ? '待巩固词句（错题 / 偏慢）'
         : '待巩固假名（错题 / 偏慢）';
 
+    const [fastGradeMs, steadyGradeMs] = isGrammar ? [2800, 4000] : isPhrase ? [1800, 2600] : [850, 1300];
     let grade = '继续加油，肌肉记忆形成中！';
-    if (acc >= 95 && avgMs < 850) grade = '神速反应！已达反射级 🔥';
-    else if (acc >= 90 && avgMs < 1300) grade = '非常熟练，节奏稳健！';
+    if (acc >= 95 && avgMs < fastGradeMs) grade = '神速反应！已达反射级 🔥';
+    else if (acc >= 90 && avgMs < steadyGradeMs) grade = '非常熟练，节奏稳健！';
     else if (acc >= 80) grade = '表现不错，再压一压反应时间！';
     else if (acc >= 60) grade = '稳步进步，重点巩固下面的错题';
     $('#sum-grade').textContent = grade;
@@ -3097,42 +3319,58 @@
 
   async function loadJlptLevel(lvl) {
     if (jlptCache[lvl]) return jlptCache[lvl];
-    try {
-      const res = await fetch(`./jlpt/${lvl.toLowerCase()}.json`);
-      if (!res.ok) throw new Error('fetch failed');
-      const data = await res.json();
-      jlptCache[lvl] = normalizeJlpt(lvl, data);
-      return jlptCache[lvl];
-    } catch {
-      if (jlptMini[lvl]) {
-        jlptCache[lvl] = normalizeJlpt(lvl, jlptMini[lvl]);
+    if (jlptPending[lvl]) return jlptPending[lvl];
+    delete jlptFailed[lvl];
+    jlptPending[lvl] = (async () => {
+      try {
+        const res = await fetch(`./jlpt/${lvl.toLowerCase()}.json`);
+        if (!res.ok) throw new Error('fetch failed');
+        const data = await res.json();
+        jlptCache[lvl] = normalizeJlpt(lvl, data);
         return jlptCache[lvl];
+      } catch {
+        if (jlptMini[lvl]) {
+          jlptCache[lvl] = normalizeJlpt(lvl, jlptMini[lvl]);
+          return jlptCache[lvl];
+        }
+        jlptFailed[lvl] = true;
+        return [];
+      } finally {
+        delete jlptPending[lvl];
       }
-      return [];
-    }
+    })();
+    return jlptPending[lvl];
   }
 
   async function loadGrammarLevel(lvl) {
     if (grammarCache[lvl]) return grammarCache[lvl];
-    try {
-      const res = await fetch(`./jlpt/grammar_${lvl.toLowerCase()}.json`);
-      if (!res.ok) throw new Error('fetch failed');
-      const data = await res.json();
-      const list = (data || []).map((item) => {
-        const obj = {
-          ...item,
-          isGrammar: true,
-          text: item.pattern,
-          romaji: item.connection,
-        };
-        grammarById[obj.id] = obj;
-        return obj;
-      });
-      grammarCache[lvl] = list;
-      return list;
-    } catch {
-      return [];
-    }
+    if (grammarPending[lvl]) return grammarPending[lvl];
+    delete grammarFailed[lvl];
+    grammarPending[lvl] = (async () => {
+      try {
+        const res = await fetch(`./jlpt/grammar_${lvl.toLowerCase()}.json`);
+        if (!res.ok) throw new Error('fetch failed');
+        const data = await res.json();
+        const list = (data || []).map((item) => {
+          const obj = {
+            ...item,
+            isGrammar: true,
+            text: item.pattern,
+            romaji: item.connection,
+          };
+          grammarById[obj.id] = obj;
+          return obj;
+        });
+        grammarCache[lvl] = list;
+        return list;
+      } catch {
+        grammarFailed[lvl] = true;
+        return [];
+      } finally {
+        delete grammarPending[lvl];
+      }
+    })();
+    return grammarPending[lvl];
   }
 
   function escHtml(s) {
@@ -3422,13 +3660,16 @@
     speakKana(item, null, null, true);
     updateChartSelection();
     renderChartDetail(item, chartState.navKind);
+    const safeId = (window.CSS && typeof window.CSS.escape === 'function')
+      ? window.CSS.escape(nextId)
+      : String(nextId).replace(/"/g, '\\"');
     const selector = chartState.navKind === 'kana'
-      ? `#kana-chart-grid .chart-cell[data-id="${nextId}"]`
+      ? `#kana-chart-grid .chart-cell[data-id="${safeId}"]`
       : chartState.navKind === 'phrase'
-        ? `#phrase-chart-list .phrase-row-card[data-id="${nextId}"]`
+        ? `#phrase-chart-list .phrase-row-card[data-id="${safeId}"]`
         : chartState.navKind === 'grammar'
-          ? `#grammar-chart-list .jlpt-card[data-id="${nextId}"]`
-          : `#jlpt-chart-list .jlpt-card[data-id="${nextId}"]`;
+          ? `#grammar-chart-list .jlpt-card[data-id="${safeId}"]`
+          : `#jlpt-chart-list .jlpt-card[data-id="${safeId}"]`;
     const el = $(selector);
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }

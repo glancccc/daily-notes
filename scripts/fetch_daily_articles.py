@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import html
 import json
-import os
 import re
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -63,7 +62,7 @@ class ParagraphExtractor(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__()
-        self._in_p = False
+        self._p_depth = 0
         self._skip_depth = 0
         self._current: list[str] = []
         self.paragraphs: list[str] = []
@@ -73,27 +72,29 @@ class ParagraphExtractor(HTMLParser):
         if tag in ("script", "style", "noscript", "figure", "figcaption", "aside"):
             self._skip_depth += 1
         elif tag in ("p", "blockquote") and self._skip_depth == 0:
-            self._in_p = True
-            self._current = []
+            if self._p_depth == 0:
+                self._current = []
+            self._p_depth += 1
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
         if tag in ("script", "style", "noscript", "figure", "figcaption", "aside"):
             self._skip_depth = max(0, self._skip_depth - 1)
-        elif tag in ("p", "blockquote") and self._in_p:
-            text = re.sub(r"\s+", " ", "".join(self._current)).strip()
-            if len(text) >= 40 and not _is_boilerplate(text):
-                self.paragraphs.append(text)
-            self._in_p = False
-            self._current = []
+        elif tag in ("p", "blockquote") and self._p_depth > 0:
+            self._p_depth -= 1
+            if self._p_depth == 0:
+                text = re.sub(r"\s+", " ", "".join(self._current)).strip()
+                if len(text) >= 40 and not _is_boilerplate(text):
+                    self.paragraphs.append(text)
+                self._current = []
 
     def handle_data(self, data: str) -> None:
-        if self._in_p and self._skip_depth == 0:
+        if self._p_depth > 0 and self._skip_depth == 0:
             self._current.append(data)
 
 
 def _is_boilerplate(text: str) -> bool:
-    lower = text.lower()
+    lower = text.lower().strip()
     noise_prefixes = (
         "read more",
         "subscribe",
@@ -106,21 +107,34 @@ def _is_boilerplate(text: str) -> bool:
         "photo by",
         "credit:",
         "illustration by",
+        "available now:",
+        "listen on ",
+        "watch on ",
     )
-    return any(lower.startswith(p) for p in noise_prefixes)
+    if any(lower.startswith(p) for p in noise_prefixes):
+        return True
+    if re.search(r"^the post .+ appeared first on ", lower):
+        return True
+    if "apple podcasts" in lower and "spotify" in lower:
+        return True
+    return False
+
+
+def _sanitize_xml(xml_text: str) -> str:
+    cleaned = xml_text.lstrip("\ufeff")
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", cleaned)
 
 
 def html_to_paragraphs(raw_html: str) -> list[str]:
     if not raw_html:
         return []
-    unescaped = html.unescape(raw_html)
     parser = ParagraphExtractor()
-    parser.feed(unescaped)
+    parser.feed(raw_html)
     parser.close()
     if parser.paragraphs:
         return parser.paragraphs
-    # Fallback: strip tags and split on double newlines
-    text = re.sub(r"<[^>]+>", "\n", unescaped)
+    # Fallback: strip tags and split on newlines
+    text = html.unescape(re.sub(r"<[^>]+>", "\n", raw_html))
     lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
     return [line for line in lines if len(line) >= 40 and not _is_boilerplate(line)]
 
@@ -132,28 +146,54 @@ def fetch_url(url: str) -> str:
         return resp.read().decode(charset, errors="replace")
 
 
+WORD_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?")
+
+
 def parse_rss_items(xml_text: str, source_name: str, category: str) -> list[dict]:
-    root = ET.fromstring(xml_text)
+    root = ET.fromstring(_sanitize_xml(xml_text))
     ns = {
         "content": "http://purl.org/rss/1.0/modules/content/",
         "atom": "http://www.w3.org/2005/Atom",
     }
+    raw_entries: list[tuple[str, str, str, str]] = []
+
+    rss_items = root.findall(".//item")
+    if rss_items:
+        for item in rss_items:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            pub_raw = (item.findtext("pubDate") or "").strip()
+            content_el = item.find("content:encoded", ns)
+            raw_body = (
+                content_el.text
+                if content_el is not None and content_el.text
+                else (item.findtext("description") or "")
+            )
+            raw_entries.append((title, link, pub_raw, raw_body))
+    else:
+        for entry in root.findall(".//atom:entry", ns):
+            title = (entry.findtext("atom:title", "", ns) or "").strip()
+            link_el = entry.find("atom:link[@rel='alternate']", ns)
+            if link_el is None:
+                link_el = entry.find("atom:link", ns)
+            link = link_el.attrib.get("href", "").strip() if link_el is not None else ""
+            pub_raw = (
+                entry.findtext("atom:published", "", ns)
+                or entry.findtext("atom:updated", "", ns)
+                or ""
+            ).strip()
+            raw_body = (
+                entry.findtext("atom:content", "", ns)
+                or entry.findtext("atom:summary", "", ns)
+                or ""
+            )
+            raw_entries.append((title, link, pub_raw, raw_body))
+
     items = []
-
-    for item in root.findall(".//item"):
-        title = (item.findtext("title") or "").strip()
-        link = (item.findtext("link") or "").strip()
-        pub_raw = (item.findtext("pubDate") or "").strip()
-
-        content_el = item.find("content:encoded", ns)
-        raw_body = (
-            content_el.text
-            if content_el is not None and content_el.text
-            else (item.findtext("description") or "")
-        )
+    for title, link, pub_raw, raw_body in raw_entries:
         paragraphs = html_to_paragraphs(raw_body)
         body = "\n\n".join(paragraphs)
-        words = len(re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", body))
+        words = len(WORD_RE.findall(body))
 
         if not title or not link or words < MIN_WORDS:
             continue
@@ -163,7 +203,7 @@ def parse_rss_items(xml_text: str, source_name: str, category: str) -> list[dict
             trimmed = []
             acc = 0
             for p in paragraphs:
-                wc = len(re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", p))
+                wc = len(WORD_RE.findall(p))
                 if acc + wc > MAX_WORDS and trimmed:
                     break
                 trimmed.append(p)
@@ -228,6 +268,10 @@ def main() -> None:
                     break
         except Exception as exc:
             print(f"[WARN] Failed {feed['name']}: {exc}")
+
+    if not picked and OUTPUT_FILE.exists():
+        print("No new articles fetched; keeping existing daily-articles.json unchanged.")
+        return
 
     today_str = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     merged = (picked + existing)[:MAX_HISTORY_ARTICLES]

@@ -2,13 +2,18 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f7f4ee" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#141413" media="(prefers-color-scheme: dark)" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
   <title>ReadFlow · 沉浸式英文精读与生词积累阅读器</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
+      darkMode: 'class',
       theme: {
         extend: {
           fontFamily: {
@@ -129,9 +134,12 @@
   <!-- 顶部导航栏 -->
   <header class="sticky top-0 z-30 surface-card border-b backdrop-blur-md bg-opacity-95 safe-top">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3">
-      <div class="flex items-center gap-2.5 shrink-0">
+      <div class="flex items-center gap-2 shrink-0">
         <a href="./index.html" class="min-h-[34px] px-2.5 py-1 rounded-lg border border-theme elevated-card text-xs font-medium text-muted-theme hover:opacity-80 flex items-center gap-1 transition" title="返回日语训练">
           <span>←</span><span class="hidden sm:inline">日语</span>
+        </a>
+        <a href="./japanese.html" class="min-h-[34px] px-2 py-1 rounded-lg border border-theme elevated-card text-xs font-semibold text-muted-theme hover:opacity-80 flex items-center transition" title="切换日语精读 (ReadFlow JP)">
+          日読
         </a>
         <div class="flex items-center gap-2">
           <div class="w-8 h-8 rounded-lg flex items-center justify-center text-white font-serif font-bold text-lg shadow-sm" style="background-color: var(--accent);">
@@ -464,18 +472,48 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
       window.__toastTimer = setTimeout(() => el.classList.add("hidden"), 2400);
     }
 
+    const dictCache = new Map();
+    let activeLookupController = null;
+
     function normalizeWord(w) {
-      return (w || "").toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, "");
+      return (w || "").replace(/’/g, "'").toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, "");
     }
 
     function escapeHTML(str) {
-      return (str || "").replace(/[&<>"']/g, (m) => ({
+      return String(str || "").replace(/[&<>"']/g, (m) => ({
         "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
       }[m]));
     }
 
     function escapeRegExp(str) {
-      return (str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    function isSafeUrl(url) {
+      return typeof url === "string" && /^https?:\/\//i.test(url.trim());
+    }
+
+    function shuffleArray(arr) {
+      const a = arr.slice();
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+      }
+      return a;
+    }
+
+    function replaceRawWithHTML(rawText, regex, renderMatch) {
+      let out = "";
+      let lastIdx = 0;
+      let m;
+      while ((m = regex.exec(rawText)) !== null) {
+        if (m.index > lastIdx) out += escapeHTML(rawText.slice(lastIdx, m.index));
+        out += renderMatch(m[0]);
+        lastIdx = m.index + m[0].length;
+        if (m[0].length === 0) regex.lastIndex++;
+      }
+      if (lastIdx < rawText.length) out += escapeHTML(rawText.slice(lastIdx));
+      return out;
     }
 
     function speakText(text) {
@@ -496,6 +534,7 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
     function setTheme(theme) {
       state.theme = theme;
       document.documentElement.setAttribute("data-theme", theme);
+      document.documentElement.classList.toggle("dark", theme === "dark");
       localStorage.setItem(STORAGE_KEYS.THEME, theme);
       document.querySelectorAll("[data-theme-btn]").forEach(btn => {
         const active = btn.dataset.themeBtn === theme;
@@ -645,8 +684,9 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
       const metaEl = document.getElementById("article-meta");
       if (metaEl) {
         const parts = [state.article.source, state.article.date].filter(Boolean);
+        const safeUrl = isSafeUrl(state.article.url) ? state.article.url.trim() : "";
         metaEl.innerHTML = parts.length
-          ? `${escapeHTML(parts.join(" · "))}${state.article.url ? ` · <a href="${escapeHTML(state.article.url)}" target="_blank" rel="noopener" class="underline hover:opacity-80">原文</a>` : ""}`
+          ? `${escapeHTML(parts.join(" · "))}${safeUrl ? ` · <a href="${escapeHTML(safeUrl)}" target="_blank" rel="noopener noreferrer" class="underline hover:opacity-80">原文</a>` : ""}`
           : "";
       }
 
@@ -657,12 +697,12 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
       let savedHits = 0;
 
       const html = paragraphs.map(para => {
-        const sentences = para.match(/[^.!?]+[.!?]+["']?|[^.!?]+$/g) || [para];
+        const sentences = para.match(/[^.!?]+[.!?]+["'”’)\]]?|[^.!?]+$/g) || [para];
         const sentHtml = sentences.map(sentence => {
           const cleanSentence = sentence.trim();
-          const tokens = sentence.split(/([A-Za-z]+(?:'[A-Za-z]+)?)/g);
+          const tokens = sentence.split(/([A-Za-z]+(?:['’][A-Za-z]+)?)/g);
           return tokens.map(token => {
-            if (/^[A-Za-z]+(?:'[A-Za-z]+)?$/.test(token)) {
+            if (/^[A-Za-z]+(?:['’][A-Za-z]+)?$/.test(token)) {
               const lower = normalizeWord(token);
               totalWords++;
               const isSaved = savedSet.has(lower);
@@ -682,26 +722,45 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
       document.getElementById("stat-saved-hits").textContent = savedHits;
       updateVocabCountBadge();
 
-      contentEl.querySelectorAll(".word-token").forEach(span => {
-        span.addEventListener("click", () => handleWordClick(span.dataset.word, span.dataset.sentence));
-      });
-
       renderDictPanel();
+    }
+
+    async function fetchDictionaryEntry(term, signal) {
+      const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(term)}`, { signal });
+      if (!res.ok) {
+        const err = new Error("Not found");
+        err.status = res.status;
+        throw err;
+      }
+      const data = await res.json();
+      const entry = data && data[0];
+      if (!entry) throw new Error("Empty entry");
+      const phonetic = entry.phonetic || (entry.phonetics || []).find(p => p.text)?.text || "";
+      const meaning = (entry.meanings || [])[0];
+      const partOfSpeech = meaning?.partOfSpeech || "";
+      const definition = meaning?.definitions?.[0]?.definition || "";
+      return { phonetic, partOfSpeech, definition };
     }
 
     async function handleWordClick(rawWord, sentence, fromHistory = false) {
       const clean = normalizeWord(rawWord);
       if (!clean) return;
 
+      if (activeLookupController) {
+        activeLookupController.abort();
+        activeLookupController = null;
+      }
+
       const existing = state.vocab.find(v => normalizeWord(v.word) === clean);
+      const cached = dictCache.get(clean);
       const entryObj = {
         word: rawWord,
         cleanWord: clean,
         sentence: sentence || "",
-        loading: true,
-        phonetic: existing?.phonetic || "",
-        partOfSpeech: existing?.partOfSpeech || "",
-        definition: existing?.definition || "",
+        loading: !cached,
+        phonetic: existing?.phonetic || cached?.phonetic || "",
+        partOfSpeech: existing?.partOfSpeech || cached?.partOfSpeech || "",
+        definition: existing?.definition || cached?.definition || "",
         note: existing?.note || "",
         error: false
       };
@@ -727,32 +786,43 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
         document.getElementById("mobile-dict-modal").classList.remove("hidden");
       }
 
-      try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-        const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(clean)}`, { signal: controller.signal });
-        clearTimeout(timeout);
+      if (cached) return;
 
-        if (!res.ok) throw new Error("Not found");
-        const data = await res.json();
-        const entry = data[0];
-        const phonetic = entry.phonetic || (entry.phonetics || []).find(p => p.text)?.text || "";
-        const meaning = (entry.meanings || [])[0];
-        const partOfSpeech = meaning?.partOfSpeech || "";
-        const definition = meaning?.definitions?.[0]?.definition || "";
+      const controller = new AbortController();
+      activeLookupController = controller;
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        let result;
+        try {
+          result = await fetchDictionaryEntry(clean, controller.signal);
+        } catch (err) {
+          if (err && err.status === 404 && clean.endsWith("'s") && clean.length > 2) {
+            result = await fetchDictionaryEntry(clean.slice(0, -2), controller.signal);
+          } else {
+            throw err;
+          }
+        }
+        clearTimeout(timeout);
+        dictCache.set(clean, result);
 
         if (state.selectedWord && state.selectedWord.cleanWord === clean) {
-          state.selectedWord.phonetic = state.selectedWord.phonetic || phonetic;
-          state.selectedWord.partOfSpeech = state.selectedWord.partOfSpeech || partOfSpeech;
-          state.selectedWord.definition = state.selectedWord.definition || definition;
+          state.selectedWord.phonetic = state.selectedWord.phonetic || result.phonetic;
+          state.selectedWord.partOfSpeech = state.selectedWord.partOfSpeech || result.partOfSpeech;
+          state.selectedWord.definition = state.selectedWord.definition || result.definition;
           state.selectedWord.loading = false;
           renderDictPanel();
         }
       } catch (e) {
+        clearTimeout(timeout);
+        if (controller.signal.aborted && activeLookupController !== controller) return;
         if (state.selectedWord && state.selectedWord.cleanWord === clean) {
           state.selectedWord.loading = false;
           state.selectedWord.error = !existing;
           renderDictPanel();
+        }
+      } finally {
+        if (activeLookupController === controller) {
+          activeLookupController = null;
         }
       }
     }
@@ -790,17 +860,17 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
                 ${w.partOfSpeech ? `<span class="px-1.5 py-0.5 rounded bg-stone-500/10 font-medium">${escapeHTML(w.partOfSpeech)}</span>` : ""}
               </div>
             </div>
-            <button onclick="speakText('${escapeHTML(w.word.replace(/'/g, "\\'"))}')" class="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border border-theme hover:opacity-80 transition shrink-0 active:scale-95" title="朗读单词">
+            <button type="button" data-speak="${escapeHTML(w.word)}" class="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border border-theme hover:opacity-80 transition shrink-0 active:scale-95" title="朗读单词">
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14"/></svg>
             </button>
           </div>
           ${state.lookupHistory.length > 1 ? `
             <div class="flex items-center justify-between text-xs">
-              <button onclick="stepLookupHistory(-1)" ${state.lookupIndex <= 0 ? "disabled" : ""} class="min-h-[34px] px-2.5 rounded-lg border border-theme text-muted-theme hover:opacity-80 disabled:opacity-30 transition">
+              <button type="button" onclick="stepLookupHistory(-1)" ${state.lookupIndex <= 0 ? "disabled" : ""} class="min-h-[34px] px-2.5 rounded-lg border border-theme text-muted-theme hover:opacity-80 disabled:opacity-30 transition">
                 ← 上一个词
               </button>
               <span class="text-muted-theme tabular-nums">${state.lookupIndex + 1} / ${state.lookupHistory.length}</span>
-              <button onclick="stepLookupHistory(1)" ${state.lookupIndex >= state.lookupHistory.length - 1 ? "disabled" : ""} class="min-h-[34px] px-2.5 rounded-lg border border-theme text-muted-theme hover:opacity-80 disabled:opacity-30 transition">
+              <button type="button" onclick="stepLookupHistory(1)" ${state.lookupIndex >= state.lookupHistory.length - 1 ? "disabled" : ""} class="min-h-[34px] px-2.5 rounded-lg border border-theme text-muted-theme hover:opacity-80 disabled:opacity-30 transition">
                 下一个词 →
               </button>
             </div>
@@ -816,7 +886,7 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
             <div class="space-y-1.5">
               <div class="flex items-center justify-between text-xs text-muted-theme">
                 <span class="font-medium">所在原句语境</span>
-                <button onclick="speakText('${escapeHTML(w.sentence.replace(/'/g, "\\'"))}')" class="min-h-[36px] px-2.5 rounded-lg border border-theme hover:opacity-80 flex items-center gap-1 active:scale-95" style="color: var(--accent);">
+                <button type="button" data-speak="${escapeHTML(w.sentence)}" class="min-h-[36px] px-2.5 rounded-lg border border-theme hover:opacity-80 flex items-center gap-1 active:scale-95" style="color: var(--accent);">
                   🔊 朗读原句
                 </button>
               </div>
@@ -828,19 +898,19 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
 
           <div class="space-y-1.5">
             <label class="block text-xs font-medium text-muted-theme">中文释义 / 个人笔记</label>
-            <textarea id="dict-note-input" rows="2" oninput="if(state.selectedWord) state.selectedWord.note = this.value" placeholder="输入你对该词在当前语境下的理解..." class="w-full px-3 py-2.5 rounded-xl border border-theme bg-transparent text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/40">${escapeHTML(w.note)}</textarea>
+            <textarea rows="2" placeholder="输入你对该词在当前语境下的理解..." class="dict-note-input w-full px-3 py-2.5 rounded-xl border border-theme bg-transparent text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/40">${escapeHTML(w.note)}</textarea>
           </div>
 
           <div class="flex items-center gap-2 pt-1">
             ${isSaved ? `
-              <button onclick="saveOrUpdateWord()" class="flex-1 min-h-[46px] py-2.5 rounded-xl text-white text-sm font-medium shadow-sm hover:opacity-90 transition active:scale-[0.98]" style="background-color: var(--accent);">
+              <button type="button" onclick="saveOrUpdateWord()" class="flex-1 min-h-[46px] py-2.5 rounded-xl text-white text-sm font-medium shadow-sm hover:opacity-90 transition active:scale-[0.98]" style="background-color: var(--accent);">
                 更新笔记
               </button>
-              <button onclick="removeVocabWord('${escapeHTML(w.cleanWord)}')" class="min-h-[46px] px-4 py-2.5 rounded-xl border border-theme text-sm text-red-600 hover:bg-red-500/10 transition active:scale-[0.98]">
+              <button type="button" data-remove-word="${escapeHTML(w.cleanWord)}" class="min-h-[46px] px-4 py-2.5 rounded-xl border border-theme text-sm text-red-600 hover:bg-red-500/10 transition active:scale-[0.98]">
                 取消收藏
               </button>
             ` : `
-              <button onclick="saveOrUpdateWord()" class="w-full min-h-[46px] py-2.5 rounded-xl text-white text-sm font-medium shadow-sm hover:opacity-90 transition active:scale-[0.98]" style="background-color: var(--accent);">
+              <button type="button" onclick="saveOrUpdateWord()" class="w-full min-h-[46px] py-2.5 rounded-xl text-white text-sm font-medium shadow-sm hover:opacity-90 transition active:scale-[0.98]" style="background-color: var(--accent);">
                 ★ 收藏生词（附带原句）
               </button>
             `}
@@ -849,10 +919,16 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
       `;
     }
 
+    function buildWordMatchRegex(targetWord) {
+      const pattern = escapeRegExp(targetWord).replace(/'/g, "['’]");
+      return new RegExp(`\\b${pattern}[a-zA-Z'’]*\\b`, "gi");
+    }
+
     function highlightTargetInSentence(sentence, targetWord) {
-      if (!targetWord) return escapeHTML(sentence);
-      const regex = new RegExp(`\\b(${escapeRegExp(targetWord)}[a-zA-Z]*)\\b`, "gi");
-      return escapeHTML(sentence).replace(regex, `<mark class="px-1 rounded font-semibold not-italic" style="background-color: var(--word-saved-bg); color: var(--text-main);">$1</mark>`);
+      const raw = String(sentence || "");
+      if (!targetWord) return escapeHTML(raw);
+      const regex = buildWordMatchRegex(targetWord);
+      return replaceRawWithHTML(raw, regex, (m) => `<mark class="px-1 rounded font-semibold not-italic" style="background-color: var(--word-saved-bg); color: var(--text-main);">${escapeHTML(m)}</mark>`);
     }
 
     function closeMobileDict() {
@@ -943,10 +1019,10 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
                 </div>
               </div>
               <div class="flex items-center gap-1">
-                <button onclick="speakText('${escapeHTML(item.word.replace(/'/g, "\\'"))}')" class="p-1.5 rounded-lg border border-theme hover:opacity-75" title="朗读">
+                <button type="button" data-speak="${escapeHTML(item.word)}" class="p-1.5 rounded-lg border border-theme hover:opacity-75" title="朗读">
                   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07"/></svg>
                 </button>
-                <button onclick="removeVocabWord('${escapeHTML(normalizeWord(item.word))}')" class="p-1.5 rounded-lg border border-theme text-red-500 hover:bg-red-500/10" title="删除">
+                <button type="button" data-remove-word="${escapeHTML(normalizeWord(item.word))}" class="p-1.5 rounded-lg border border-theme text-red-500 hover:bg-red-500/10" title="删除">
                   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                 </button>
               </div>
@@ -984,10 +1060,24 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
         try {
           const imported = JSON.parse(e.target.result);
           if (!Array.isArray(imported)) throw new Error("Invalid format");
-          state.vocab = imported;
+          const sanitized = imported
+            .filter(item => item && typeof item === "object" && typeof item.word === "string" && item.word.trim())
+            .map(item => ({
+              word: normalizeWord(item.word) || item.word.trim(),
+              phonetic: typeof item.phonetic === "string" ? item.phonetic : "",
+              partOfSpeech: typeof item.partOfSpeech === "string" ? item.partOfSpeech : "",
+              definition: typeof item.definition === "string" ? item.definition : "",
+              note: typeof item.note === "string" ? item.note.trim() : "",
+              sentence: typeof item.sentence === "string" ? item.sentence : "",
+              createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now()
+            }));
+          if (imported.length > 0 && sanitized.length === 0) {
+            throw new Error("No valid entries");
+          }
+          state.vocab = sanitized;
           saveJSON(STORAGE_KEYS.VOCAB, state.vocab);
           renderVocabList();
-          showToast(`成功恢复 ${imported.length} 个生词`);
+          showToast(`成功恢复 ${sanitized.length} 个生词`);
         } catch (err) {
           showToast("JSON 文件格式不正确");
         }
@@ -1006,7 +1096,7 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
     }
 
     function shuffleReviewDeck() {
-      state.reviewDeck = [...state.vocab].sort(() => Math.random() - 0.5);
+      state.reviewDeck = shuffleArray(state.vocab);
       state.reviewIndex = 0;
       state.reviewRevealed = false;
       renderReviewCard();
@@ -1038,7 +1128,7 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
           <div class="text-center py-10">
             <h3 class="text-lg font-semibold mb-2">还没有可复习的生词</h3>
             <p class="text-sm text-muted-theme mb-5">先去精读阅读器里收藏几个生词吧！</p>
-            <button onclick="switchTab('reading')" class="px-5 py-2 rounded-xl text-white text-sm font-medium" style="background-color: var(--accent);">去精读阅读</button>
+            <button type="button" onclick="switchTab('reading')" class="px-5 py-2 rounded-xl text-white text-sm font-medium" style="background-color: var(--accent);">去精读阅读</button>
           </div>
         `;
         return;
@@ -1051,8 +1141,8 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
             <h3 class="text-xl font-bold mb-2">本轮复习已完成！</h3>
             <p class="text-sm text-muted-theme mb-6">你刚刚巩固了 ${total} 个语境生词，继续保持每天阅读。</p>
             <div class="flex items-center justify-center gap-3">
-              <button onclick="handleReviewPrev()" class="px-4 py-2.5 rounded-xl border border-theme text-sm font-medium hover:opacity-80 transition">← 上一张</button>
-              <button onclick="initReviewDeck()" class="px-5 py-2.5 rounded-xl text-white text-sm font-medium" style="background-color: var(--accent);">再复习一轮</button>
+              <button type="button" onclick="handleReviewPrev()" class="px-4 py-2.5 rounded-xl border border-theme text-sm font-medium hover:opacity-80 transition">← 上一张</button>
+              <button type="button" onclick="initReviewDeck()" class="px-5 py-2.5 rounded-xl text-white text-sm font-medium" style="background-color: var(--accent);">再复习一轮</button>
             </div>
           </div>
         `;
@@ -1063,8 +1153,8 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
       const sentenceText = item.sentence || `Remember the word: ${item.word}`;
       let displaySentence = "";
       if (state.reviewMode === "cloze" && !state.reviewRevealed) {
-        const regex = new RegExp(`\\b(${escapeRegExp(normalizeWord(item.word))}[a-zA-Z]*)\\b`, "gi");
-        displaySentence = escapeHTML(sentenceText).replace(regex, `<span class="inline-block px-3 py-0.5 mx-1 rounded border-b-2 border-dashed font-mono text-sm" style="border-color: var(--accent); background-color: var(--accent-soft);">______</span>`);
+        const regex = buildWordMatchRegex(normalizeWord(item.word));
+        displaySentence = replaceRawWithHTML(sentenceText, regex, () => `<span class="inline-block px-3 py-0.5 mx-1 rounded border-b-2 border-dashed font-mono text-sm" style="border-color: var(--accent); background-color: var(--accent-soft);">______</span>`);
       } else {
         displaySentence = highlightTargetInSentence(sentenceText, normalizeWord(item.word));
       }
@@ -1073,7 +1163,7 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
         <div class="space-y-6">
           <div class="flex items-center justify-between">
             <span class="text-xs font-medium uppercase tracking-wider text-muted-theme">原句语境</span>
-            <button onclick="speakText('${escapeHTML(sentenceText.replace(/'/g, "\\'"))}')" class="text-xs px-2.5 py-1 rounded-lg border border-theme hover:opacity-80 transition flex items-center gap-1">
+            <button type="button" data-speak="${escapeHTML(sentenceText)}" class="text-xs px-2.5 py-1 rounded-lg border border-theme hover:opacity-80 transition flex items-center gap-1">
               🔊 朗读原句
             </button>
           </div>
@@ -1085,7 +1175,7 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
                   <span class="font-serif text-xl font-bold">${escapeHTML(item.word)}</span>
                   ${item.phonetic ? `<span class="ml-2 text-xs font-mono text-muted-theme">${escapeHTML(item.phonetic)}</span>` : ""}
                 </div>
-                <button onclick="speakText('${escapeHTML(item.word.replace(/'/g, "\\'"))}')" class="text-xs px-2 py-1 rounded-lg border border-theme">朗读单词</button>
+                <button type="button" data-speak="${escapeHTML(item.word)}" class="text-xs px-2 py-1 rounded-lg border border-theme">朗读单词</button>
               </div>
               ${item.note ? `<p class="text-sm font-medium" style="color: var(--accent);">${escapeHTML(item.note)}</p>` : ""}
               ${item.definition ? `<p class="text-xs text-muted-theme font-serif">${escapeHTML(item.definition)}</p>` : ""}
@@ -1094,24 +1184,24 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
         </div>
         <div class="pt-6 sm:pt-8 mt-6 flex flex-col gap-2.5">
           ${!state.reviewRevealed ? `
-            <button onclick="state.reviewRevealed = true; renderReviewCard();" class="w-full min-h-[48px] py-3 rounded-xl text-white font-medium text-sm shadow-sm hover:opacity-90 transition active:scale-[0.98]" style="background-color: var(--accent);">
+            <button type="button" onclick="state.reviewRevealed = true; renderReviewCard();" class="w-full min-h-[48px] py-3 rounded-xl text-white font-medium text-sm shadow-sm hover:opacity-90 transition active:scale-[0.98]" style="background-color: var(--accent);">
               显示答案
             </button>
           ` : `
             <div class="flex items-center gap-2.5">
-              <button onclick="handleReviewAgain()" class="flex-1 min-h-[48px] py-3 rounded-xl border border-theme font-medium text-sm hover:opacity-80 transition active:scale-[0.98]">
+              <button type="button" onclick="handleReviewAgain()" class="flex-1 min-h-[48px] py-3 rounded-xl border border-theme font-medium text-sm hover:opacity-80 transition active:scale-[0.98]">
                 再练一次
               </button>
-              <button onclick="handleReviewNext()" class="flex-1 min-h-[48px] py-3 rounded-xl text-white font-medium text-sm shadow-sm hover:opacity-90 transition active:scale-[0.98]" style="background-color: var(--accent);">
+              <button type="button" onclick="handleReviewNext()" class="flex-1 min-h-[48px] py-3 rounded-xl text-white font-medium text-sm shadow-sm hover:opacity-90 transition active:scale-[0.98]" style="background-color: var(--accent);">
                 掌握了，下一个
               </button>
             </div>
           `}
           <div class="flex items-center justify-between pt-1">
-            <button onclick="handleReviewPrev()" ${state.reviewIndex === 0 ? "disabled" : ""} class="min-h-[40px] px-3 rounded-lg text-xs text-muted-theme hover:opacity-80 disabled:opacity-30 transition">
+            <button type="button" onclick="handleReviewPrev()" ${state.reviewIndex === 0 ? "disabled" : ""} class="min-h-[40px] px-3 rounded-lg text-xs text-muted-theme hover:opacity-80 disabled:opacity-30 transition">
               ← 上一张
             </button>
-            <button onclick="handleReviewNext()" class="min-h-[40px] px-3 rounded-lg text-xs text-muted-theme hover:opacity-80 transition">
+            <button type="button" onclick="handleReviewNext()" class="min-h-[40px] px-3 rounded-lg text-xs text-muted-theme hover:opacity-80 transition">
               跳过 / 下一张 →
             </button>
           </div>
@@ -1150,6 +1240,45 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
     }
 
     // ==================== 事件绑定与初始化 ====================
+    document.getElementById("article-content").addEventListener("click", (e) => {
+      const span = e.target.closest(".word-token");
+      if (!span) return;
+      handleWordClick(span.dataset.word, span.dataset.sentence);
+    });
+
+    document.addEventListener("click", (e) => {
+      const speakBtn = e.target.closest("[data-speak]");
+      if (speakBtn) {
+        speakText(speakBtn.dataset.speak);
+        return;
+      }
+      const removeBtn = e.target.closest("[data-remove-word]");
+      if (removeBtn) {
+        removeVocabWord(removeBtn.dataset.removeWord);
+      }
+    });
+
+    document.addEventListener("input", (e) => {
+      if (!e.target.classList || !e.target.classList.contains("dict-note-input")) return;
+      if (state.selectedWord) {
+        state.selectedWord.note = e.target.value;
+      }
+      document.querySelectorAll(".dict-note-input").forEach((el) => {
+        if (el !== e.target && el.value !== e.target.value) {
+          el.value = e.target.value;
+        }
+      });
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        const modal = document.getElementById("mobile-dict-modal");
+        if (modal && !modal.classList.contains("hidden")) {
+          closeMobileDict();
+        }
+      }
+    });
+
     document.querySelectorAll(".tab-btn").forEach(btn => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
@@ -1187,7 +1316,11 @@ Fortunately, deep reading is a habit that can be rebuilt. Setting aside even twe
       showToast("已导入文章，开始精读吧！");
     });
 
-    document.getElementById("vocab-search").addEventListener("input", renderVocabList);
+    let enVocabSearchTimer = null;
+    document.getElementById("vocab-search").addEventListener("input", () => {
+      clearTimeout(enVocabSearchTimer);
+      enVocabSearchTimer = setTimeout(renderVocabList, 120);
+    });
 
     setTheme(state.theme);
     setFontSize(state.fontSize);

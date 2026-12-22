@@ -221,6 +221,21 @@ button:focus-visible {
   height: 20px;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.icon-btn.text-pill {
+  width: auto;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  color: inherit;
+}
+
 #btn-theme .icon-moon { display: none; }
 [data-theme="dark"] #btn-theme .icon-sun { display: none; }
 [data-theme="dark"] #btn-theme .icon-moon { display: block; }
@@ -2510,6 +2525,8 @@ button:focus-visible {
 
 .modal-sheet {
   width: 100%;
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
   background: var(--bg-elev);
   border: 1px solid var(--border-strong);
   border-radius: 22px;

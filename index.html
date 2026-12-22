@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@500;700;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -30,9 +30,9 @@
             <p class="subtitle" id="home-subtitle">日常记录与待办（点标题隐蔽）</p>
           </div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <a href="./japanese.html" class="icon-btn" style="width:auto;padding:0 10px;font-size:12px;font-weight:700;text-decoration:none;color:inherit;" title="日语精读 (ReadFlow JP)">日読</a>
-          <a href="./english.html" class="icon-btn" style="width:auto;padding:0 10px;font-size:12px;font-weight:700;text-decoration:none;color:inherit;" title="英文精读 (ReadFlow)">EN</a>
+        <div class="header-actions">
+          <a href="./japanese.html" class="icon-btn text-pill" title="日语精读 (ReadFlow JP)">日読</a>
+          <a href="./english.html" class="icon-btn text-pill" title="英文精读 (ReadFlow)">EN</a>
           <button id="btn-theme" class="icon-btn" type="button" aria-label="切换深浅色主题" title="切换主题">
             <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
             <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -298,7 +298,7 @@
                 <span class="toggle-title">自动朗读发音</span>
                 <span class="toggle-desc">看字选音时，答完自动朗读巩固听感</span>
               </div>
-              <input type="checkbox" id="opt-autospeak" checked />
+              <input type="checkbox" id="opt-autospeak" />
               <span class="switch" aria-hidden="true"></span>
             </label>
             <label class="toggle-row">
@@ -306,7 +306,7 @@
                 <span class="toggle-title">按键音效与震动</span>
                 <span class="toggle-desc">轻柔提示音与触感反馈</span>
               </div>
-              <input type="checkbox" id="opt-sfx" checked />
+              <input type="checkbox" id="opt-sfx" />
               <span class="switch" aria-hidden="true"></span>
             </label>
           </div>
@@ -453,7 +453,7 @@
           </div>
           <div class="metric-card metric-wide">
             <span class="metric-val" id="sum-reflex">0%</span>
-            <span class="metric-lbl">瞬反占比 (&lt;650ms)</span>
+            <span class="metric-lbl" id="sum-reflex-lbl">瞬反占比 (&lt;650ms)</span>
           </div>
         </div>
 
@@ -708,8 +708,8 @@
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </div>
 
-  <script src="./data.js?v=3"></script>
-  <script src="./jlpt/mini.js?v=3"></script>
-  <script src="./app.js?v=3"></script>
+  <script src="./data.js?v=4"></script>
+  <script src="./jlpt/mini.js?v=4"></script>
+  <script src="./app.js?v=4"></script>
 </body>
 </html>

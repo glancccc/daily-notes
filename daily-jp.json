@@ -9,8 +9,8 @@
       "category": "IT・技術",
       "url": "https://www.publickey1.jp/blog/26/jetbrainsidejetbrains_focusai.html",
       "date": "2026-12-21",
-      "charCount": 958,
-      "readMinutes": 3,
+      "charCount": 909,
+      "readMinutes": 2,
       "jlptStats": {
         "N5": 0,
         "N4": 6,
@@ -18,7 +18,7 @@
         "N2": 4,
         "N1": 15
       },
-      "body": "JetBrainsはこれまでプログラミング言語ごとにIDEを提供してきました。例えば、JavaとKotlin用IDEとして「IntelliJ IDEA」、PHP用には「PhpStorm」、Ruby用に「RubyMine」、Webアプリケーション用に「RubyMine」などがあります。\n\n今回発表されたJetBrains Focusは、こうした既存のJetBrains IDE製品群の後継製品となり、すべてのプログラミング言語に対応し、既存の同社のIDEで作られたプロジェクト、既存のプラグイン、ライセンスとの完全な互換性を維持していると説明されています。\n\nJetBrains Focusの基本レベルの構成は、ClaudeやCodex、JetBrains AIなどのAIエージェントを用いて開発フローを構築する「JetBrains Air」と、バージョン管理機能が組み込まれたコードエディターです。\n\nプログラミング言語を認識したコード解析機能やデバッガー、プロファイラーなどの高度な機能はプラグインとして提供される予定です。\n\nJetBrainsは2027年初頭からJetBrains Focusのアーリーアクセスプログラムを開始し、既存製品群をJetBrains Focusへと段階的に移行していく予定だとしています。\n\nJetBrainsはまた、コードを解析した結果をAIエージェントに提供することでAIエージェントが型情報、参照関係、依存関係を正確に把握し、AIエージェントが効率的にコードの生成やリファクタリングを行えるようにする「IDE CLI」と呼ばれるコードインテリジェンス機能の開発にも取り組んでいることを発表しました。\n\nIDE CLIはその名称が示すようにコマンドラインツールであり、任意のAIエージェントやIDE、コードエディタなどから呼び出して利用することができます。\n\nJetBrainsは従来のIDEを再構築し、JetBrains FocusとこのIDE CLI、そしてAIエージェントを用いて開発ワークフローなどを構築するJetBrains Airを今後の製品の柱とするとしています。\n\nOS / Windows / Linux / 仮想化 サーバ / ストレージ / ハードウェア"
+      "body": "JetBrainsはこれまでプログラミング言語ごとにIDEを提供してきました。例えば、JavaとKotlin用IDEとして「IntelliJ IDEA」、PHP用には「PhpStorm」、Ruby用に「RubyMine」、Webアプリケーション用に「RubyMine」などがあります。\n\n今回発表されたJetBrains Focusは、こうした既存のJetBrains IDE製品群の後継製品となり、すべてのプログラミング言語に対応し、既存の同社のIDEで作られたプロジェクト、既存のプラグイン、ライセンスとの完全な互換性を維持していると説明されています。\n\nJetBrains Focusの基本レベルの構成は、ClaudeやCodex、JetBrains AIなどのAIエージェントを用いて開発フローを構築する「JetBrains Air」と、バージョン管理機能が組み込まれたコードエディターです。\n\nプログラミング言語を認識したコード解析機能やデバッガー、プロファイラーなどの高度な機能はプラグインとして提供される予定です。\n\nJetBrainsは2027年初頭からJetBrains Focusのアーリーアクセスプログラムを開始し、既存製品群をJetBrains Focusへと段階的に移行していく予定だとしています。\n\nJetBrainsはまた、コードを解析した結果をAIエージェントに提供することでAIエージェントが型情報、参照関係、依存関係を正確に把握し、AIエージェントが効率的にコードの生成やリファクタリングを行えるようにする「IDE CLI」と呼ばれるコードインテリジェンス機能の開発にも取り組んでいることを発表しました。\n\nIDE CLIはその名称が示すようにコマンドラインツールであり、任意のAIエージェントやIDE、コードエディタなどから呼び出して利用することができます。\n\nJetBrainsは従来のIDEを再構築し、JetBrains FocusとこのIDE CLI、そしてAIエージェントを用いて開発ワークフローなどを構築するJetBrains Airを今後の製品の柱とするとしています。"
     },
     {
       "id": "https://gigazine.net/news/20261222-chibi-asr-llm/",
@@ -27,16 +27,16 @@
       "category": "カルチャー・IT",
       "url": "https://gigazine.net/news/20261222-chibi-asr-llm/",
       "date": "2026-12-22",
-      "charCount": 1638,
+      "charCount": 1534,
       "readMinutes": 4,
       "jlptStats": {
         "N5": 7,
-        "N4": 8,
-        "N3": 26,
-        "N2": 10,
-        "N1": 12
+        "N4": 6,
+        "N3": 23,
+        "N2": 9,
+        "N1": 9
       },
-      "body": "ウェブサイトに組み込んでブラウザ上でローカル実行できる音声認識モデル「chibi-asr」が登場しました。音声合成モデル「chibi-tts」などと組み合わせることでブラウザ上で動作する音声会話AIを作ることができます。 simulacra-inc/chibi-asr · Hugging Face https://huggingface.co/simulacra-inc/chibi-asr\n\nchibi-asrを公開しました🚀🚀🚀きょうは書き起こしの小さなモデルです！ブラウザの中で動く30MBの日本語音声認識モデルで、10秒の音声を約0.34秒で認識できます！解説記事はこちら:https://t.co/OscrvwTHhQこの記事にも組み込んだのですぐ試せますぜひ話しかけてみてね！ pic.twitter.com/5FrLAnLGhl\n\nchibi-asrは2770万パラメーターの小型AIモデルで、日本語の音声を文字起こしすることができます。WebAssemblyを使ってブラウザ上で実行可能なのも大きな特徴。以下の発表記事の「試してみる」の欄で実際に文字起こしを試すことができます。 Webアプリにすぐ組み込める小さな音声認識モデルを作りました！ - 逆瀬川ちゃんのブログ https://nyosegawa.com/posts/chibi-asr/\n\n実際にchibi-asrで文字起こしする様子を動画で記録してみました。文字起こし中にインターネット接続を遮断しても問題なく処理が続いています。大型モデルと比べると精度は低めな印象。 ブラウザ上で実行できる音声認識モデル「chibi-asr」で文字起こしする様子 - YouTube\n\n文字起こしモデルの「chibi-asr」、発音予測モデルの「chibi-yomi」、音声合成モデルの「chibi-tts」、小型言語モデルの「chibi-llm」を組み合わせることで、ブラウザ上で動作する音声会話AIを構築することができます。これらのモデルはAIキャラクターアプリ「animyu(アニミュ)」のデモのために作成されたもので、以下のデモサイトでAIキャラクター「ミオ」との会話を楽しめます。 ミオと声で話す | animyu https://animyu.app/demo/\n\nミオと会話してみた例が以下。6770万パラメーターの小型言語モデルを使っているため会話は不自然ですが、すべてローカルで動作する音声会話AIとしては上々な出来栄えです。 ブラウザで動作するAIキャラクター「ミオ」と話してみた【animyu(アニミュ)】 - YouTube\n\n「chibi-asr」「chibi-yomi」「chibi-tts」「chibi-llm」の4種をまとめたnpmパッケージ「chibi-runtime」も公開されており、自分のウェブサイトに音声会話AIを実装することができます。 chibi-runtime - npm https://www.npmjs.com/package/chibi-runtime すでにchibi-asrやchibi-yomiを活用した音声会話AI搭載ウェブページがインターネット上に公開されているので参考にしてみてください。\n\n軽量なAIモデルの進歩が目覚ましいので、組み合わせて会話できる新宿御苑ガイドを作ってみました。音声認識、質問の理解、回答の選択、音声合成まで、すべてスマホのブラウザ内で完結します。現地ガイドモードもあります。ぜひ新宿御苑で使ってみてください。https://t.co/aOkVQoqKnj pic.twitter.com/7gThjde5tY\n\nお邪魔して申し訳ないです。読者のための記事を掲載し続けるため、どうかサーバー代として300円をご寄付いただけないでしょうか。\n\n喜んでメールでリマインドさせていただきます。 引き続き記事をお読みください。"
+      "body": "ウェブサイトに組み込んでブラウザ上でローカル実行できる音声認識モデル「chibi-asr」が登場しました。音声合成モデル「chibi-tts」などと組み合わせることでブラウザ上で動作する音声会話AIを作ることができます。 simulacra-inc/chibi-asr · Hugging Face https://huggingface.co/simulacra-inc/chibi-asr\n\nchibi-asrを公開しました🚀🚀🚀きょうは書き起こしの小さなモデルです！ブラウザの中で動く30MBの日本語音声認識モデルで、10秒の音声を約0.34秒で認識できます！解説記事はこちら:https://t.co/OscrvwTHhQこの記事にも組み込んだのですぐ試せますぜひ話しかけてみてね！ pic.twitter.com/5FrLAnLGhl\n\nchibi-asrは2770万パラメーターの小型AIモデルで、日本語の音声を文字起こしすることができます。WebAssemblyを使ってブラウザ上で実行可能なのも大きな特徴。以下の発表記事の「試してみる」の欄で実際に文字起こしを試すことができます。 Webアプリにすぐ組み込める小さな音声認識モデルを作りました！ - 逆瀬川ちゃんのブログ https://nyosegawa.com/posts/chibi-asr/\n\n実際にchibi-asrで文字起こしする様子を動画で記録してみました。文字起こし中にインターネット接続を遮断しても問題なく処理が続いています。大型モデルと比べると精度は低めな印象。 ブラウザ上で実行できる音声認識モデル「chibi-asr」で文字起こしする様子 - YouTube\n\n文字起こしモデルの「chibi-asr」、発音予測モデルの「chibi-yomi」、音声合成モデルの「chibi-tts」、小型言語モデルの「chibi-llm」を組み合わせることで、ブラウザ上で動作する音声会話AIを構築することができます。これらのモデルはAIキャラクターアプリ「animyu(アニミュ)」のデモのために作成されたもので、以下のデモサイトでAIキャラクター「ミオ」との会話を楽しめます。 ミオと声で話す | animyu https://animyu.app/demo/\n\nミオと会話してみた例が以下。6770万パラメーターの小型言語モデルを使っているため会話は不自然ですが、すべてローカルで動作する音声会話AIとしては上々な出来栄えです。 ブラウザで動作するAIキャラクター「ミオ」と話してみた【animyu(アニミュ)】 - YouTube\n\n「chibi-asr」「chibi-yomi」「chibi-tts」「chibi-llm」の4種をまとめたnpmパッケージ「chibi-runtime」も公開されており、自分のウェブサイトに音声会話AIを実装することができます。 chibi-runtime - npm https://www.npmjs.com/package/chibi-runtime すでにchibi-asrやchibi-yomiを活用した音声会話AI搭載ウェブページがインターネット上に公開されているので参考にしてみてください。\n\n軽量なAIモデルの進歩が目覚ましいので、組み合わせて会話できる新宿御苑ガイドを作ってみました。音声認識、質問の理解、回答の選択、音声合成まで、すべてスマホのブラウザ内で完結します。現地ガイドモードもあります。ぜひ新宿御苑で使ってみてください。https://t.co/aOkVQoqKnj pic.twitter.com/7gThjde5tY"
     },
     {
       "id": "nhk-digest-cat0.xml-2026-12-22",

@@ -98,7 +98,7 @@ class ParagraphExtractor(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__()
-        self._in_p = False
+        self._p_depth = 0
         self._skip_depth = 0
         self._current: list[str] = []
         self.paragraphs: list[str] = []
@@ -108,22 +108,24 @@ class ParagraphExtractor(HTMLParser):
         if tag in ("script", "style", "noscript", "figure", "figcaption", "aside", "nav", "footer", "header"):
             self._skip_depth += 1
         elif tag in ("p", "blockquote") and self._skip_depth == 0:
-            self._in_p = True
-            self._current = []
+            if self._p_depth == 0:
+                self._current = []
+            self._p_depth += 1
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
         if tag in ("script", "style", "noscript", "figure", "figcaption", "aside", "nav", "footer", "header"):
             self._skip_depth = max(0, self._skip_depth - 1)
-        elif tag in ("p", "blockquote") and self._in_p:
-            text = re.sub(r"\s+", " ", "".join(self._current)).strip()
-            if _is_good_jp_paragraph(text):
-                self.paragraphs.append(text)
-            self._in_p = False
-            self._current = []
+        elif tag in ("p", "blockquote") and self._p_depth > 0:
+            self._p_depth -= 1
+            if self._p_depth == 0:
+                text = re.sub(r"\s+", " ", "".join(self._current)).strip()
+                if _is_good_jp_paragraph(text):
+                    self.paragraphs.append(text)
+                self._current = []
 
     def handle_data(self, data: str) -> None:
-        if self._in_p and self._skip_depth == 0:
+        if self._p_depth > 0 and self._skip_depth == 0:
             self._current.append(data)
 
 
@@ -133,10 +135,17 @@ def _is_good_jp_paragraph(text: str) -> bool:
     # Reject CSS/JS fragments or UI boilerplate
     if "{" in text and "}" in text:
         return False
+    if text.count(" / ") >= 3:
+        return False
     noise = (
         "サーバー運営を助ける",
         "親愛なる読者の皆さまへ",
         "支援してもらえれば",
+        "お邪魔して申し訳ない",
+        "サーバー代として",
+        "ご寄付",
+        "喜んでメールでリマインド",
+        "引き続き記事をお読みください",
         "All rights reserved",
         "Copyright",
         "関連記事",
@@ -159,6 +168,11 @@ def _is_good_jp_paragraph(text: str) -> bool:
     return jp_count >= max(15, int(len(text) * 0.35))
 
 
+def _sanitize_xml(xml_text: str) -> str:
+    cleaned = xml_text.lstrip("\ufeff")
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", cleaned)
+
+
 def fetch_url(url: str) -> str:
     req = urllib.request.Request(url, headers=HEADERS)
     with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
@@ -169,7 +183,7 @@ def fetch_url(url: str) -> str:
 def extract_paragraphs_from_page(url: str) -> list[str]:
     raw_html = fetch_url(url)
     parser = ParagraphExtractor()
-    parser.feed(html.unescape(raw_html))
+    parser.feed(raw_html)
     parser.close()
     return parser.paragraphs
 
@@ -239,7 +253,7 @@ def trim_paragraphs(paragraphs: list[str]) -> str:
 
 def parse_feed(feed: dict, seen_ids: set[str], vocab_lvl: dict[str, str]) -> dict | None:
     xml_text = fetch_url(feed["url"])
-    root = ET.fromstring(xml_text)
+    root = ET.fromstring(_sanitize_xml(xml_text))
     ftype = feed["type"]
 
     if ftype == "nhk_digest":
@@ -342,6 +356,10 @@ def main() -> None:
                 print(f"[OK] {feed['name']}: {art['title']} ({art['charCount']} chars)")
         except Exception as exc:
             print(f"[WARN] Failed {feed['name']}: {exc}")
+
+    if not picked and OUTPUT_FILE.exists():
+        print("No new JP articles fetched; keeping existing daily-jp.json unchanged.")
+        return
 
     merged = (picked + existing)[:MAX_HISTORY_ARTICLES]
     if not merged:
