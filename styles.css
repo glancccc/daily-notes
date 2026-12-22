@@ -2604,3 +2604,189 @@ button:focus-visible {
   from { opacity: 0; transform: translate(-50%, 8px); }
   to { opacity: 1; transform: translate(-50%, 0); }
 }
+
+/* ===== N2 Roadmap & SRS Card ===== */
+.segmented.seg-6 {
+  grid-template-columns: repeat(6, 1fr);
+}
+.segmented.seg-6 .seg-btn {
+  font-size: 11px;
+  padding: 8px 2px;
+}
+
+.mode-grid.grid-4 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.roadmap-card {
+  gap: 10px;
+}
+
+.roadmap-bars {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px 12px;
+}
+
+.rm-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rm-lvl {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text-muted);
+  width: 22px;
+  flex-shrink: 0;
+}
+
+.rm-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.rm-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--ok);
+  border-radius: 999px;
+  transition: width 0.28s ease;
+}
+
+.rm-pct {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  width: 32px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.roadmap-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.roadmap-primary-btn {
+  flex: 1;
+  padding: 7px 12px;
+  text-align: center;
+}
+
+#btn-daily-grammar-srs {
+  padding: 7px 12px;
+}
+
+/* Cloze & Grammar Prompt Styling */
+.prompt-char.is-cloze {
+  font-size: clamp(18px, 4.8vw, 24px);
+  font-weight: 600;
+  text-align: center;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.cloze-blank {
+  display: inline-block;
+  padding: 0 8px;
+  margin: 0 2px;
+  border-radius: 7px;
+  border-bottom: 2px dashed var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 800;
+}
+
+.prompt-subhint {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+  line-height: 1.4;
+  max-width: 92%;
+}
+
+/* JLPT Mastery Strip & Filter Pills */
+.jlpt-mastery-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.jlpt-mastery-text {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.jlpt-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mini-filter-btn {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+}
+
+.mini-filter-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.jlpt-card.lvl-weak {
+  background: var(--bad-soft);
+  border-color: rgba(201, 54, 54, 0.32);
+}
+
+.jlpt-card.lvl-mid {
+  background: var(--warn-soft);
+  border-color: rgba(196, 122, 22, 0.3);
+}
+
+.jlpt-card.lvl-good {
+  background: var(--ok-soft);
+  border-color: rgba(31, 138, 91, 0.3);
+}
+
+.grammar-conn-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--indigo);
+  background: var(--indigo-soft);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+.grammar-contrast-line {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+[data-stealth="on"] .prompt-char.is-cloze {
+  font-size: 15.5px;
+  font-weight: 500;
+}
+
+[data-stealth="on"] .rm-fill {
+  background: var(--accent);
+}
+

@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@500;700;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=2" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -30,7 +30,8 @@
             <p class="subtitle" id="home-subtitle">日常记录与待办（点标题隐蔽）</p>
           </div>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <a href="./japanese.html" class="icon-btn" style="width:auto;padding:0 10px;font-size:12px;font-weight:700;text-decoration:none;color:inherit;" title="日语精读 (ReadFlow JP)">日読</a>
           <a href="./english.html" class="icon-btn" style="width:auto;padding:0 10px;font-size:12px;font-weight:700;text-decoration:none;color:inherit;" title="英文精读 (ReadFlow)">EN</a>
           <button id="btn-theme" class="icon-btn" type="button" aria-label="切换深浅色主题" title="切换主题">
             <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -58,13 +59,32 @@
           </div>
         </div>
 
+        <!-- Card: N2 Roadmap & Daily SRS Queue -->
+        <div class="config-card roadmap-card" id="n2-roadmap-card">
+          <div class="config-label-row">
+            <span class="config-label" id="roadmap-title">N2 通关进度・SRS</span>
+            <span class="pool-badge" id="n2-due-badge">待复习 0</span>
+          </div>
+          <div class="roadmap-bars" id="roadmap-bars">
+            <div class="rm-item" data-lvl="N5"><span class="rm-lvl">N5</span><div class="rm-track"><div class="rm-fill" id="rm-fill-N5"></div></div><span class="rm-pct" id="rm-pct-N5">0%</span></div>
+            <div class="rm-item" data-lvl="N4"><span class="rm-lvl">N4</span><div class="rm-track"><div class="rm-fill" id="rm-fill-N4"></div></div><span class="rm-pct" id="rm-pct-N4">0%</span></div>
+            <div class="rm-item" data-lvl="N3"><span class="rm-lvl">N3</span><div class="rm-track"><div class="rm-fill" id="rm-fill-N3"></div></div><span class="rm-pct" id="rm-pct-N3">0%</span></div>
+            <div class="rm-item" data-lvl="N2"><span class="rm-lvl">N2</span><div class="rm-track"><div class="rm-fill" id="rm-fill-N2"></div></div><span class="rm-pct" id="rm-pct-N2">0%</span></div>
+          </div>
+          <div class="roadmap-actions">
+            <button type="button" id="btn-daily-srs" class="mini-pill-btn roadmap-primary-btn">今日 N2 任务 (词汇)</button>
+            <button type="button" id="btn-daily-grammar-srs" class="mini-pill-btn">今日文法</button>
+          </div>
+        </div>
+
         <!-- Card: Target, Script & Mode -->
         <div class="config-card">
           <div class="config-block">
             <div class="config-label">练习内容</div>
-            <div class="segmented seg-2" data-setting="kind" role="radiogroup" aria-label="练习内容">
+            <div class="segmented seg-3" data-setting="kind" role="radiogroup" aria-label="练习内容">
               <button type="button" class="seg-btn" data-value="kana">单假名</button>
               <button type="button" class="seg-btn" data-value="phrase">词句</button>
+              <button type="button" class="seg-btn" data-value="grammar">文法</button>
             </div>
           </div>
 
@@ -100,11 +120,11 @@
 
           <div class="config-block" id="block-phrase-mode" hidden>
             <div class="config-label">词句训练方式</div>
-            <div class="mode-grid" data-setting="phraseMode" role="radiogroup" aria-label="词句训练方式">
+            <div class="mode-grid grid-4" data-setting="phraseMode" role="radiogroup" aria-label="词句训练方式">
               <button type="button" class="mode-card" data-value="p_romaji">
                 <span class="mode-icon">音</span>
                 <span class="mode-title">看词选音</span>
-                <span class="mode-desc">词句 → 罗马音</span>
+                <span class="mode-desc">词句 → 读音</span>
               </button>
               <button type="button" class="mode-card" data-value="p_meaning">
                 <span class="mode-icon">义</span>
@@ -115,6 +135,32 @@
                 <span class="mode-icon">听</span>
                 <span class="mode-title">听音选词</span>
                 <span class="mode-desc">朗读 → 词句</span>
+              </button>
+              <button type="button" class="mode-card" data-value="p_cloze">
+                <span class="mode-icon">文</span>
+                <span class="mode-title">例句填空</span>
+                <span class="mode-desc">语境 → 选词</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="config-block" id="block-grammar-mode" hidden>
+            <div class="config-label">文法训练方式</div>
+            <div class="mode-grid" data-setting="grammarMode" role="radiogroup" aria-label="文法训练方式">
+              <button type="button" class="mode-card" data-value="g_cloze">
+                <span class="mode-icon">空</span>
+                <span class="mode-title">语境填空</span>
+                <span class="mode-desc">例句 → 选文型</span>
+              </button>
+              <button type="button" class="mode-card" data-value="g_conn">
+                <span class="mode-icon">接</span>
+                <span class="mode-title">接续判断</span>
+                <span class="mode-desc">文型 → 前接形</span>
+              </button>
+              <button type="button" class="mode-card" data-value="g_meaning">
+                <span class="mode-icon">辨</span>
+                <span class="mode-title">语义辨析</span>
+                <span class="mode-desc">文型 → 中文义</span>
               </button>
             </div>
           </div>
@@ -169,7 +215,27 @@
               <button type="button" class="chip" data-pcat="N3">N3</button>
               <button type="button" class="chip" data-pcat="N2">N2</button>
               <button type="button" class="chip" data-pcat="N1">N1</button>
+              <button type="button" class="chip chip-accent" data-pcat="readflow">精读生词 <small id="rf-vocab-count-label">0</small></button>
               <button type="button" class="chip chip-warn" data-ppreset="weak">薄弱词句 <small id="weak-phrase-count-label">0</small></button>
+              <button type="button" class="chip chip-accent" data-ppreset="due">到期复习 <small id="due-phrase-count-label">0</small></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card: Scope (Grammar) -->
+        <div class="config-card" id="card-grammar-scope" hidden>
+          <div class="config-block">
+            <div class="config-label-row">
+              <span class="config-label">文法范围 (N5–N2)</span>
+              <span class="pool-badge" id="grammar-pool-badge">0 条文法</span>
+            </div>
+            <div class="chip-grid" id="grammar-scope-chips">
+              <button type="button" class="chip" data-gcat="N5">N5 <small>40</small></button>
+              <button type="button" class="chip" data-gcat="N4">N4 <small>40</small></button>
+              <button type="button" class="chip" data-gcat="N3">N3 <small>45</small></button>
+              <button type="button" class="chip" data-gcat="N2">N2 <small>99</small></button>
+              <button type="button" class="chip chip-warn" data-gpreset="weak">薄弱文法 <small id="weak-grammar-count-label">0</small></button>
+              <button type="button" class="chip chip-accent" data-gpreset="due">到期文法 <small id="due-grammar-count-label">0</small></button>
             </div>
           </div>
         </div>
@@ -437,12 +503,19 @@
           <button type="button" class="seg-btn" data-value="N2">N2</button>
           <button type="button" class="seg-btn" data-value="N1">N1</button>
         </div>
-        <div class="segmented seg-5" id="chart-group-seg">
+        <div class="segmented seg-4" id="grammar-lvl-seg" hidden>
+          <button type="button" class="seg-btn active" data-value="N5">N5</button>
+          <button type="button" class="seg-btn" data-value="N4">N4</button>
+          <button type="button" class="seg-btn" data-value="N3">N3</button>
+          <button type="button" class="seg-btn" data-value="N2">N2</button>
+        </div>
+        <div class="segmented seg-6" id="chart-group-seg">
           <button type="button" class="seg-btn active" data-value="seion">清音</button>
           <button type="button" class="seg-btn" data-value="dakuon">浊音</button>
           <button type="button" class="seg-btn" data-value="yoon">拗音</button>
           <button type="button" class="seg-btn" data-value="phrase">词句</button>
           <button type="button" class="seg-btn" data-value="jlpt">N5-1</button>
+          <button type="button" class="seg-btn" data-value="grammar">文法</button>
         </div>
       </div>
 
@@ -462,12 +535,29 @@
 
         <div id="jlpt-toolbar" class="jlpt-toolbar" hidden>
           <input type="search" id="jlpt-search" class="jlpt-search" placeholder="搜索词 / 假名 / 中文..." />
+          <button type="button" id="btn-drill-jlpt-weak" class="mini-pill-btn subtle">练薄弱</button>
           <button type="button" id="btn-drill-jlpt" class="mini-pill-btn">练本级</button>
+        </div>
+        <div id="jlpt-mastery-strip" class="jlpt-mastery-strip" hidden>
+          <span id="jlpt-mastery-summary" class="jlpt-mastery-text">已掌握 0 / 0</span>
+          <div class="jlpt-filter-pills" id="jlpt-filter-pills">
+            <button type="button" class="mini-filter-btn active" data-jfilter="all">全部</button>
+            <button type="button" class="mini-filter-btn" data-jfilter="unseen">未练</button>
+            <button type="button" class="mini-filter-btn" data-jfilter="weak">薄弱</button>
+            <button type="button" class="mini-filter-btn" data-jfilter="good">熟练</button>
+          </div>
+        </div>
+
+        <div id="grammar-toolbar" class="jlpt-toolbar" hidden>
+          <input type="search" id="grammar-search" class="jlpt-search" placeholder="搜索文型 / 接续 / 中文..." />
+          <button type="button" id="btn-drill-grammar-weak" class="mini-pill-btn subtle">练薄弱</button>
+          <button type="button" id="btn-drill-grammar" class="mini-pill-btn">练本级</button>
         </div>
 
         <div id="kana-chart-grid" class="kana-chart-grid"></div>
         <div id="phrase-chart-list" class="phrase-chart-list" hidden></div>
         <div id="jlpt-chart-list" class="phrase-chart-list" hidden></div>
+        <div id="grammar-chart-list" class="phrase-chart-list" hidden></div>
         <button type="button" id="btn-jlpt-more" class="btn-secondary jlpt-more-btn" hidden>加载更多</button>
       </div>
 
@@ -605,7 +695,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
         </div>
-        <p class="modal-desc">导出为 JSON 文本即可保存到备忘录或换机恢复（离线单文件推荐定期备份）。</p>
+        <p class="modal-desc">导出为 JSON 文本即可保存到备忘录或换机恢复（包含假名、N5–N1 词汇、文法、精读生词及 SRS 进度）。</p>
         <textarea id="backup-textarea" class="backup-textarea" rows="5" placeholder="点击「生成并复制」导出进度，或将之前的备份 JSON 粘贴到这里后点击「导入恢复」。"></textarea>
         <div class="modal-actions">
           <button type="button" id="btn-export-backup" class="btn-secondary">生成并复制</button>
@@ -618,8 +708,8 @@
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </div>
 
-  <script src="./data.js?v=2"></script>
-  <script src="./jlpt/mini.js?v=2"></script>
-  <script src="./app.js?v=2"></script>
+  <script src="./data.js?v=3"></script>
+  <script src="./jlpt/mini.js?v=3"></script>
+  <script src="./app.js?v=3"></script>
 </body>
 </html>

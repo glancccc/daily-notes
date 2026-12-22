@@ -8,6 +8,7 @@
     kata: '外来语',
     rule: '长音/促音/助词',
     sent: '实用短句',
+    readflow: '精读生词',
     N5: 'N5',
     N4: 'N4',
     N3: 'N3',
@@ -17,7 +18,18 @@
   const jlptCache = {};
   const jlptMini = window.JLPT_MINI || {};
   const jlptById = {};
+  const jlptIndexes = {};
   const JLPT_LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
+  const N2_ROADMAP_LEVELS = ['N5', 'N4', 'N3', 'N2'];
+  const JLPT_TOTALS_DEFAULT = { N5: 617, N4: 594, N3: 1562, N2: 1655 };
+
+  const grammarCache = {};
+  const grammarById = {};
+  const GRAMMAR_LEVELS = ['N5', 'N4', 'N3', 'N2'];
+  const GRAMMAR_TOTALS_DEFAULT = { N5: 40, N4: 40, N3: 45, N2: 99 };
+
+  const DAY_MS = 86400000;
+  const DAILY_NEW_LIMIT = 20;
 
   const STORAGE_KEYS = {
     settings: 'kana_trainer_settings_v1',
@@ -25,18 +37,23 @@
     daily: 'kana_trainer_daily_v1',
     theme: 'kana_trainer_theme_v1',
     recent: 'kana_trainer_recent_v1',
+    rfVocab: 'jp_readflow_vocab_v1',
+    progressCache: 'jlpt_progress_cache_v1',
   };
 
   // ===== Default Settings =====
   const DEFAULT_SETTINGS = {
-    kind: 'kana',         // 'kana' | 'phrase'
+    kind: 'kana',         // 'kana' | 'phrase' | 'grammar'
     script: 'mixed',      // 'hira' | 'kata' | 'mixed'
     mode: 'visual',       // 'visual' | 'listen' | 'pair'
-    phraseMode: 'p_romaji', // 'p_romaji' | 'p_meaning' | 'p_listen'
+    phraseMode: 'p_romaji', // 'p_romaji' | 'p_meaning' | 'p_listen' | 'p_cloze'
+    grammarMode: 'g_cloze', // 'g_cloze' | 'g_conn' | 'g_meaning'
     scopes: ['seion'],    // array of 'seion' | 'dakuon' | 'yoon'
     preset: null,         // null | 'confusable' | 'weak'
-    phraseCats: ['hira', 'kata'], // array of 'hira' | 'kata' | 'rule' | 'sent'
-    phrasePreset: null,   // null | 'weak'
+    phraseCats: ['hira', 'kata'], // array of 'hira' | 'kata' | 'rule' | 'sent' | 'readflow' | 'N5'..'N1'
+    phrasePreset: null,   // null | 'weak' | 'due'
+    grammarCats: ['N5'],  // array of 'N5' | 'N4' | 'N3' | 'N2'
+    grammarPreset: null,  // null | 'weak' | 'due'
     selectedRows: [],     // empty = all rows in selected scopes
     length: '60s',        // '30s' | '60s' | '20q' | 'endless'
     stealth: true,
@@ -55,6 +72,8 @@
   let recentHistory = loadJSON(STORAGE_KEYS.recent, []);
   if (!Array.isArray(recentHistory)) recentHistory = [];
   let dailyStats = loadDailyStats();
+  let rfVocabItems = [];
+  let rfVocabById = {};
   // Stealth mode stays quiet via autospeak=false & sfx=false; manual tap-to-speak always works
   let muted = false;
   let bossActive = false;
@@ -66,7 +85,11 @@
     phraseCat: 'all',
     jlptLevel: 'N5',
     jlptQuery: '',
+    jlptFilter: 'all',
     jlptLimit: 40,
+    grammarLevel: 'N5',
+    grammarQuery: '',
+    grammarLimit: 40,
     selectedId: null,
     navKind: 'kana',
     visibleIds: [],
@@ -97,9 +120,11 @@
   initTheme();
   applyStealthMode();
   initSpeechVoices();
+  syncReadflowVocab();
   bindEvents();
   renderHome();
   renderChart();
+  preloadRelevantLevels();
 
   // ===== Storage Helpers =====
   function loadJSON(key, fallback) {
@@ -408,14 +433,167 @@
     }, 1800);
   }
 
+  // ===== ReadFlow Vocab & SRS Helpers =====
+  function syncReadflowVocab() {
+    const raw = loadJSON(STORAGE_KEYS.rfVocab, []);
+    if (!Array.isArray(raw)) {
+      rfVocabItems = [];
+      rfVocabById = {};
+      return;
+    }
+    rfVocabById = {};
+    rfVocabItems = raw
+      .filter((v) => v && v.word)
+      .map((v) => {
+        const key = (v.word || '').trim();
+        const id = `rf_${key}`;
+        const obj = {
+          id,
+          cat: 'readflow',
+          isReadflow: true,
+          isJlpt: false,
+          text: key,
+          romaji: (v.reading || key).trim(),
+          meaning: (v.note || v.meaning || '精读生词').trim(),
+          exJp: (v.sentence || '').trim(),
+          exZh: (v.note || '').trim(),
+          note: v.level ? `${v.level} · 精读生词` : '精读生词',
+        };
+        rfVocabById[id] = obj;
+        return obj;
+      });
+  }
+
+  function preloadRelevantLevels() {
+    const neededJlpt = new Set();
+    const neededGrammar = new Set();
+    Object.keys(kanaStats).forEach((id) => {
+      if (id.startsWith('j_')) {
+        const lvl = id.split('_')[1];
+        if (JLPT_LEVELS.includes(lvl)) neededJlpt.add(lvl);
+      } else if (id.startsWith('g_')) {
+        const lvl = (id.split('_')[1] || '').toUpperCase();
+        if (GRAMMAR_LEVELS.includes(lvl)) neededGrammar.add(lvl);
+      }
+    });
+    if (settings.kind === 'phrase') {
+      JLPT_LEVELS.filter((l) => settings.phraseCats.includes(l)).forEach((l) => neededJlpt.add(l));
+    }
+    if (settings.kind === 'grammar') {
+      GRAMMAR_LEVELS.filter((l) => settings.grammarCats.includes(l)).forEach((l) => neededGrammar.add(l));
+    }
+    const tasks = [
+      ...Array.from(neededJlpt).map((l) => loadJlptLevel(l)),
+      ...Array.from(neededGrammar).map((l) => loadGrammarLevel(l)),
+    ];
+    if (tasks.length > 0) {
+      Promise.all(tasks).then(() => {
+        updateProgressCache();
+        if (views.home.classList.contains('active')) renderHome();
+        if (views.chart.classList.contains('active')) renderChart();
+      });
+    }
+  }
+
+  function isItemDue(id, slowMs = 2800) {
+    const s = kanaStats[id];
+    if (!s || s.attempts === 0) return false;
+    if (typeof s.dueAt === 'number') {
+      return s.dueAt <= Date.now();
+    }
+    const acc = s.correct / s.attempts;
+    const avgMs = s.totalMs / s.attempts;
+    return !!s.lastWrong || acc < 0.8 || avgMs > slowMs;
+  }
+
+  function updateSrsStat(prev, isCorrect, elapsedMs, slowMs = 2800) {
+    const now = Date.now();
+    const ease = typeof prev.ease === 'number' ? prev.ease : 2.3;
+    let reps = typeof prev.reps === 'number' ? prev.reps : 0;
+    let interval = typeof prev.interval === 'number' ? prev.interval : 0;
+    let nextEase = ease;
+
+    if (isCorrect) {
+      const fast = elapsedMs <= slowMs;
+      reps += 1;
+      if (reps === 1) interval = fast ? 1 : 0.5;
+      else if (reps === 2) interval = fast ? 3 : 2;
+      else interval = Math.min(45, Math.round(interval * (fast ? nextEase : Math.max(1.3, nextEase - 0.25))));
+      nextEase = Math.min(2.6, Math.max(1.3, nextEase + (fast ? 0.08 : -0.05)));
+    } else {
+      reps = 0;
+      interval = 0;
+      nextEase = Math.max(1.3, nextEase - 0.2);
+    }
+
+    return {
+      ...prev,
+      reps,
+      interval,
+      ease: Number(nextEase.toFixed(2)),
+      dueAt: isCorrect ? Math.round(now + interval * DAY_MS) : now,
+    };
+  }
+
+  function updateProgressCache() {
+    const cache = loadJSON(STORAGE_KEYS.progressCache, {});
+    N2_ROADMAP_LEVELS.forEach((lvl) => {
+      const vocab = jlptCache[lvl];
+      const gram = grammarCache[lvl];
+      const totalV = vocab ? vocab.length : (JLPT_TOTALS_DEFAULT[lvl] || 0);
+      const totalG = gram ? gram.length : (GRAMMAR_TOTALS_DEFAULT[lvl] || 0);
+      const prefixV = `j_${lvl}_`;
+      const prefixG = `g_${lvl.toLowerCase()}_`;
+
+      let practiced = 0;
+      let mastered = 0;
+      Object.entries(kanaStats).forEach(([id, s]) => {
+        if (!s || s.attempts === 0) return;
+        if (id.startsWith(prefixV) || id.startsWith(prefixG)) {
+          practiced += 1;
+          const lvlState = getMasteryLevel(id);
+          if (lvlState === 'good' || (lvlState === 'mid' && s.correct >= 2)) {
+            mastered += 1;
+          }
+        }
+      });
+      cache[lvl] = { total: totalV + totalG, practiced, mastered };
+    });
+    saveJSON(STORAGE_KEYS.progressCache, cache);
+    return cache;
+  }
+
+  function renderRoadmap() {
+    const cache = updateProgressCache();
+    N2_ROADMAP_LEVELS.forEach((lvl) => {
+      const info = cache[lvl] || { total: (JLPT_TOTALS_DEFAULT[lvl] || 0) + (GRAMMAR_TOTALS_DEFAULT[lvl] || 0), practiced: 0, mastered: 0 };
+      const pct = info.total > 0 ? Math.min(100, Math.round((info.mastered / info.total) * 100)) : 0;
+      const fill = $(`#rm-fill-${lvl}`);
+      const pctEl = $(`#rm-pct-${lvl}`);
+      if (fill) fill.style.width = `${pct}%`;
+      if (pctEl) pctEl.textContent = `${pct}%`;
+    });
+
+    const dueVocabCount = getDuePhraseIds().length;
+    const dueGrammarCount = getDueGrammarIds().length;
+    const totalDue = dueVocabCount + dueGrammarCount;
+    const badge = $('#n2-due-badge');
+    if (badge) {
+      badge.textContent = totalDue > 0 ? `待复习 ${totalDue}` : '今日新词 20';
+    }
+  }
+
   // ===== Mastery Helpers =====
   function getMasteryLevel(id) {
     const s = kanaStats[id];
     if (!s || s.attempts === 0) return 'none';
     const acc = s.correct / s.attempts;
     const avgMs = s.totalMs / s.attempts;
-    if (acc < 0.72 || (s.attempts >= 2 && avgMs > 2200)) return 'weak';
-    if (acc >= 0.88 && avgMs <= 1250 && s.attempts >= 3) return 'good';
+    const isSlow = (id.startsWith('j_') || id.startsWith('g_') || id.startsWith('p_') || id.startsWith('rf_')) ? 3400 : 2200;
+    const fastCap = (id.startsWith('j_') || id.startsWith('g_') || id.startsWith('p_') || id.startsWith('rf_')) ? 2400 : 1250;
+    const minReps = (id.startsWith('j_') || id.startsWith('g_') || id.startsWith('rf_')) ? 2 : 3;
+    if (acc < 0.72 || (s.attempts >= 2 && avgMs > isSlow)) return 'weak';
+    if (acc >= 0.85 && avgMs <= fastCap && s.attempts >= minReps && !s.lastWrong) return 'good';
     return 'mid';
   }
 
@@ -431,30 +609,84 @@
       .map((e) => e.id);
   }
 
+  function getAllLoadedPhraseItems() {
+    return [
+      ...phrases,
+      ...rfVocabItems,
+      ...Object.values(jlptById),
+    ];
+  }
+
   function getWeakPhraseIds() {
-    return phrases
+    return getAllLoadedPhraseItems()
       .filter((p) => {
         const s = kanaStats[p.id];
         if (!s || s.attempts === 0) return false;
         const acc = s.correct / s.attempts;
         const avgMs = s.totalMs / s.attempts;
-        return acc < 0.8 || avgMs > 2800 || s.lastWrong;
+        return acc < 0.8 || avgMs > 3200 || s.lastWrong;
       })
       .map((p) => p.id);
   }
 
+  function getDuePhraseIds() {
+    return getAllLoadedPhraseItems()
+      .filter((p) => isItemDue(p.id, 3000))
+      .map((p) => p.id);
+  }
+
+  function getWeakGrammarIds() {
+    return Object.values(grammarById)
+      .filter((g) => {
+        const s = kanaStats[g.id];
+        if (!s || s.attempts === 0) return false;
+        const acc = s.correct / s.attempts;
+        const avgMs = s.totalMs / s.attempts;
+        return acc < 0.8 || avgMs > 4200 || s.lastWrong;
+      })
+      .map((g) => g.id);
+  }
+
+  function getDueGrammarIds() {
+    return Object.values(grammarById)
+      .filter((g) => isItemDue(g.id, 4000))
+      .map((g) => g.id);
+  }
+
+  function resolvePhraseById(id) {
+    return phraseById[id] || jlptById[id] || rfVocabById[id] || null;
+  }
+
   function getActivePhrasePool() {
+    syncReadflowVocab();
     if (settings.phrasePreset === 'weak') {
-      return getWeakPhraseIds().map((id) => phraseById[id] || jlptById[id]).filter(Boolean);
+      return getWeakPhraseIds().map(resolvePhraseById).filter(Boolean);
+    }
+    if (settings.phrasePreset === 'due') {
+      return getDuePhraseIds().map(resolvePhraseById).filter(Boolean);
     }
     const base = phrases.filter((p) => settings.phraseCats.includes(p.cat));
+    const rf = settings.phraseCats.includes('readflow') ? rfVocabItems : [];
     const jlpt = JLPT_LEVELS.filter((l) => settings.phraseCats.includes(l)).flatMap((l) => jlptCache[l] || []);
-    return [...base, ...jlpt];
+    return [...base, ...rf, ...jlpt];
+  }
+
+  function getActiveGrammarPool() {
+    if (settings.grammarPreset === 'weak') {
+      return getWeakGrammarIds().map((id) => grammarById[id]).filter(Boolean);
+    }
+    if (settings.grammarPreset === 'due') {
+      return getDueGrammarIds().map((id) => grammarById[id]).filter(Boolean);
+    }
+    return GRAMMAR_LEVELS.filter((l) => settings.grammarCats.includes(l)).flatMap((l) => grammarCache[l] || []);
   }
 
   function getActivePool() {
     if (settings.kind === 'phrase') {
       return getActivePhrasePool();
+    }
+    if (settings.kind === 'grammar') {
+      return getActiveGrammarPool();
     }
     if (settings.preset === 'confusable') {
       return confusablePresetIds.map((id) => byId[id]).filter(Boolean);
@@ -473,11 +705,12 @@
   }
 
   function isListenModeActive() {
-    return settings.kind === 'phrase' ? settings.phraseMode === 'p_listen' : settings.mode === 'listen';
+    return settings.kind === 'phrase' ? settings.phraseMode === 'p_listen' : (settings.kind === 'kana' && settings.mode === 'listen');
   }
 
   // ===== Home View Rendering =====
   function renderHome() {
+    syncReadflowVocab();
     dailyStats = loadDailyStats();
     $('#home-today-count').textContent = dailyStats.count;
     if (dailyStats.count > 0) {
@@ -490,17 +723,23 @@
       $('#home-avg-ms').textContent = '--';
     }
 
+    renderRoadmap();
+
+    const isKana = settings.kind === 'kana';
     const isPhrase = settings.kind === 'phrase';
+    const isGrammar = settings.kind === 'grammar';
 
     // Kind toggle visibility
     $$('[data-setting="kind"] .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.value === settings.kind);
     });
-    $('#block-kana-script').hidden = isPhrase;
-    $('#block-kana-mode').hidden = isPhrase;
-    $('#card-kana-scope').hidden = isPhrase;
+    $('#block-kana-script').hidden = !isKana;
+    $('#block-kana-mode').hidden = !isKana;
+    $('#card-kana-scope').hidden = !isKana;
     $('#block-phrase-mode').hidden = !isPhrase;
     $('#card-phrase-scope').hidden = !isPhrase;
+    $('#block-grammar-mode').hidden = !isGrammar;
+    $('#card-grammar-scope').hidden = !isGrammar;
 
     // Segmented controls
     $$('[data-setting="script"] .seg-btn').forEach((btn) => {
@@ -511,6 +750,9 @@
     });
     $$('[data-setting="phraseMode"] .mode-card').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.value === settings.phraseMode);
+    });
+    $$('[data-setting="grammarMode"] .mode-card').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.value === settings.grammarMode);
     });
     $$('[data-setting="length"] .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.value === settings.length);
@@ -532,10 +774,20 @@
       btn.classList.toggle('active', settings.phrasePreset === btn.dataset.ppreset);
     });
 
-    const weakIds = getWeakKanaIds();
-    $('#weak-count-label').textContent = weakIds.length;
-    const weakPhraseIds = getWeakPhraseIds();
-    $('#weak-phrase-count-label').textContent = weakPhraseIds.length;
+    // Grammar Scope & Presets
+    $$('#grammar-scope-chips [data-gcat]').forEach((btn) => {
+      btn.classList.toggle('active', !settings.grammarPreset && settings.grammarCats.includes(btn.dataset.gcat));
+    });
+    $$('#grammar-scope-chips [data-gpreset]').forEach((btn) => {
+      btn.classList.toggle('active', settings.grammarPreset === btn.dataset.gpreset);
+    });
+
+    $('#weak-count-label').textContent = getWeakKanaIds().length;
+    $('#weak-phrase-count-label').textContent = getWeakPhraseIds().length;
+    $('#due-phrase-count-label').textContent = getDuePhraseIds().length;
+    $('#rf-vocab-count-label').textContent = rfVocabItems.length;
+    $('#weak-grammar-count-label').textContent = getWeakGrammarIds().length;
+    $('#due-grammar-count-label').textContent = getDueGrammarIds().length;
 
     // Row picker
     renderRowChips();
@@ -563,10 +815,26 @@
       const pBadge = $('#phrase-pool-badge');
       if (pool.length === 0) {
         const loadingJlpt = !settings.phrasePreset && JLPT_LEVELS.some((l) => settings.phraseCats.includes(l) && !jlptCache[l]);
-        pBadge.textContent = loadingJlpt ? '正在加载...' : (settings.phrasePreset === 'weak' ? '暂无薄弱词句' : '请选择范围');
+        pBadge.textContent = loadingJlpt ? '正在加载...' : (settings.phrasePreset === 'weak' ? '暂无薄弱词句' : settings.phrasePreset === 'due' ? '暂无到期复习' : '请选择范围');
         startBtn.disabled = true;
       } else {
         pBadge.textContent = `${pool.length} 个词句`;
+        startBtn.disabled = false;
+      }
+    } else if (isGrammar) {
+      if (!settings.grammarPreset) {
+        const missing = GRAMMAR_LEVELS.filter((l) => settings.grammarCats.includes(l) && !grammarCache[l]);
+        if (missing.length) {
+          Promise.all(missing.map((l) => loadGrammarLevel(l))).then(() => renderHome());
+        }
+      }
+      const gBadge = $('#grammar-pool-badge');
+      if (pool.length === 0) {
+        const loadingGram = !settings.grammarPreset && GRAMMAR_LEVELS.some((l) => settings.grammarCats.includes(l) && !grammarCache[l]);
+        gBadge.textContent = loadingGram ? '正在加载...' : (settings.grammarPreset === 'weak' ? '暂无薄弱文法' : settings.grammarPreset === 'due' ? '暂无到期文法' : '请选择范围');
+        startBtn.disabled = true;
+      } else {
+        gBadge.textContent = `${pool.length} 条文法`;
         startBtn.disabled = false;
       }
     } else {
@@ -664,12 +932,62 @@
       });
     });
 
+    $$('[data-setting="grammarMode"] .mode-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        settings.grammarMode = btn.dataset.value;
+        saveSettings();
+        renderHome();
+      });
+    });
+
     $$('[data-setting="length"] .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         settings.length = btn.dataset.value;
         saveSettings();
         renderHome();
       });
+    });
+
+    // Daily N2 SRS Missions
+    $('#btn-daily-srs').addEventListener('click', async () => {
+      ensureAudioCtx();
+      primeSpeech();
+      showToast('正在准备今日 N2 词汇任务...');
+      await Promise.all(N2_ROADMAP_LEVELS.map((l) => loadJlptLevel(l)));
+      syncReadflowVocab();
+      const allN2Path = [
+        ...rfVocabItems,
+        ...N2_ROADMAP_LEVELS.flatMap((l) => jlptCache[l] || []),
+      ];
+      const due = allN2Path.filter((it) => isItemDue(it.id, 3000));
+      const fresh = allN2Path.filter((it) => !kanaStats[it.id] || kanaStats[it.id].attempts === 0);
+      const missionPool = [
+        ...due.slice(0, 35),
+        ...fresh.slice(0, DAILY_NEW_LIMIT),
+      ];
+      const finalPool = missionPool.length > 0 ? missionPool : shuffle(allN2Path).slice(0, 25);
+      settings.kind = 'phrase';
+      if (settings.phraseMode === 'p_listen') settings.phraseMode = 'p_meaning';
+      saveSettings();
+      startQuiz(finalPool, 'phrase');
+    });
+
+    $('#btn-daily-grammar-srs').addEventListener('click', async () => {
+      ensureAudioCtx();
+      primeSpeech();
+      showToast('正在准备今日 N5–N2 文法任务...');
+      await Promise.all(GRAMMAR_LEVELS.map((l) => loadGrammarLevel(l)));
+      const allGram = GRAMMAR_LEVELS.flatMap((l) => grammarCache[l] || []);
+      const due = allGram.filter((it) => isItemDue(it.id, 4000));
+      const fresh = allGram.filter((it) => !kanaStats[it.id] || kanaStats[it.id].attempts === 0);
+      const missionPool = [
+        ...due.slice(0, 25),
+        ...fresh.slice(0, 15),
+      ];
+      const finalPool = missionPool.length > 0 ? missionPool : shuffle(allGram).slice(0, 20);
+      settings.kind = 'grammar';
+      saveSettings();
+      startQuiz(finalPool, 'grammar');
     });
 
     // Phrase Scope chips
@@ -695,11 +1013,54 @@
 
     $$('#phrase-scope-chips [data-ppreset]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (getWeakPhraseIds().length === 0) {
+        const preset = btn.dataset.ppreset;
+        if (preset === 'weak' && getWeakPhraseIds().length === 0) {
           showToast('还没有薄弱词句记录，先练一轮吧！');
           return;
         }
-        settings.phrasePreset = settings.phrasePreset === 'weak' ? null : 'weak';
+        if (preset === 'due' && getDuePhraseIds().length === 0) {
+          showToast('目前没有到期需要复习的词句！');
+          return;
+        }
+        settings.phrasePreset = settings.phrasePreset === preset ? null : preset;
+        saveSettings();
+        renderHome();
+      });
+    });
+
+    // Grammar Scope chips
+    $$('#grammar-scope-chips [data-gcat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cat = btn.dataset.gcat;
+        if (settings.grammarPreset) {
+          settings.grammarPreset = null;
+          settings.grammarCats = [cat];
+        } else {
+          if (settings.grammarCats.includes(cat)) {
+            if (settings.grammarCats.length > 1) {
+              settings.grammarCats = settings.grammarCats.filter((x) => x !== cat);
+            }
+          } else {
+            settings.grammarCats.push(cat);
+          }
+        }
+        saveSettings();
+        renderHome();
+      });
+    });
+
+    $$('#grammar-scope-chips [data-gpreset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.gpreset;
+        if (preset === 'weak' && getWeakGrammarIds().length === 0) {
+          showToast('还没有薄弱文法记录，先练一轮吧！');
+          return;
+        }
+        if (preset === 'due' && getDueGrammarIds().length === 0) {
+          showToast('目前没有到期需要复习的文法！');
+          return;
+        }
+        settings.grammarPreset = settings.grammarPreset === preset ? null : preset;
         saveSettings();
         renderHome();
       });
@@ -825,6 +1186,10 @@
       if (settings.kind === 'phrase' && !settings.phrasePreset) {
         const missing = JLPT_LEVELS.filter((l) => settings.phraseCats.includes(l) && !jlptCache[l]);
         if (missing.length) await Promise.all(missing.map((l) => loadJlptLevel(l)));
+      }
+      if (settings.kind === 'grammar' && !settings.grammarPreset) {
+        const missing = GRAMMAR_LEVELS.filter((l) => settings.grammarCats.includes(l) && !grammarCache[l]);
+        if (missing.length) await Promise.all(missing.map((l) => loadGrammarLevel(l)));
       }
       startQuiz(getActivePool());
     });
@@ -970,7 +1335,11 @@
         primeSpeech();
       }
       const kind = session?.kind || settings.kind;
-      const lookup = kind === 'phrase' ? (id) => phraseById[id] || jlptById[id] : (id) => byId[id];
+      const lookup = kind === 'phrase'
+        ? resolvePhraseById
+        : kind === 'grammar'
+          ? (id) => grammarById[id]
+          : (id) => byId[id];
       const weakIds = session?.reviewIds || [];
       const pool = weakIds.map(lookup).filter(Boolean);
       if (pool.length > 0) startQuiz(pool, kind);
@@ -1020,15 +1389,48 @@
       });
     });
 
+    $$('#jlpt-filter-pills .mini-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        chartState.jlptFilter = btn.dataset.jfilter;
+        chartState.jlptLimit = 40;
+        $$('#jlpt-filter-pills .mini-filter-btn').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        renderJlptList();
+      });
+    });
+
     $('#jlpt-search').addEventListener('input', (e) => {
       chartState.jlptQuery = e.target.value.trim().toLowerCase();
       chartState.jlptLimit = 40;
       renderJlptList();
     });
 
+    $$('#grammar-lvl-seg .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        chartState.grammarLevel = btn.dataset.value;
+        chartState.grammarLimit = 40;
+        $$('#grammar-lvl-seg .seg-btn').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        renderChart();
+      });
+    });
+
+    $('#grammar-search').addEventListener('input', (e) => {
+      chartState.grammarQuery = e.target.value.trim().toLowerCase();
+      chartState.grammarLimit = 40;
+      renderGrammarList();
+    });
+
     $('#btn-jlpt-more').addEventListener('click', () => {
-      chartState.jlptLimit += 40;
-      renderJlptList();
+      if (chartState.group === 'grammar') {
+        chartState.grammarLimit += 40;
+        renderGrammarList();
+      } else {
+        chartState.jlptLimit += 40;
+        renderJlptList();
+      }
     });
 
     $('#jlpt-chart-list').addEventListener('click', (e) => {
@@ -1052,6 +1454,27 @@
       }
     });
 
+    $('#grammar-chart-list').addEventListener('click', (e) => {
+      const card = e.target.closest('.jlpt-card');
+      const ex = e.target.closest('.jlpt-ex');
+      if (card && card.dataset.id) {
+        chartState.selectedId = card.dataset.id;
+        chartState.navKind = 'grammar';
+        updateChartSelection();
+        renderChartDetail(grammarById[card.dataset.id], 'grammar');
+      }
+      if (ex && ex.dataset.speak) {
+        ensureAudioCtx();
+        speakKana(ex.dataset.speak, null, null, true);
+        return;
+      }
+      const head = e.target.closest('.jlpt-card-head');
+      if (head && head.dataset.speak) {
+        ensureAudioCtx();
+        speakKana(head.dataset.speak, null, null, true);
+      }
+    });
+
     $('#btn-drill-jlpt').addEventListener('click', async () => {
       ensureAudioCtx();
       const lvl = chartState.jlptLevel;
@@ -1060,11 +1483,66 @@
         showToast('暂无本级数据');
         return;
       }
-      const pool = shuffle(items).slice(0, 60);
+      // Prioritize due/unpracticed items first for structured progression
+      const due = items.filter((it) => isItemDue(it.id, 3000));
+      const fresh = items.filter((it) => !kanaStats[it.id] || kanaStats[it.id].attempts === 0);
+      const pool = (due.length || fresh.length)
+        ? [...due.slice(0, 25), ...fresh.slice(0, 25)].slice(0, 40)
+        : shuffle(items).slice(0, 40);
       settings.kind = 'phrase';
       saveSettings();
       primeSpeech();
       startQuiz(pool, 'phrase');
+    });
+
+    $('#btn-drill-jlpt-weak').addEventListener('click', async () => {
+      ensureAudioCtx();
+      const lvl = chartState.jlptLevel;
+      const items = await loadJlptLevel(lvl);
+      const weak = items.filter((it) => {
+        const m = getMasteryLevel(it.id);
+        return m === 'weak' || isItemDue(it.id, 3000);
+      });
+      if (!weak.length) {
+        showToast(`${lvl} 暂无薄弱或到期词汇！`);
+        return;
+      }
+      settings.kind = 'phrase';
+      saveSettings();
+      primeSpeech();
+      startQuiz(weak.slice(0, 50), 'phrase');
+    });
+
+    $('#btn-drill-grammar').addEventListener('click', async () => {
+      ensureAudioCtx();
+      const lvl = chartState.grammarLevel;
+      const items = await loadGrammarLevel(lvl);
+      if (!items.length) {
+        showToast('暂无本级文法数据');
+        return;
+      }
+      settings.kind = 'grammar';
+      saveSettings();
+      primeSpeech();
+      startQuiz(shuffle(items).slice(0, 30), 'grammar');
+    });
+
+    $('#btn-drill-grammar-weak').addEventListener('click', async () => {
+      ensureAudioCtx();
+      const lvl = chartState.grammarLevel;
+      const items = await loadGrammarLevel(lvl);
+      const weak = items.filter((it) => {
+        const m = getMasteryLevel(it.id);
+        return m === 'weak' || isItemDue(it.id, 4000);
+      });
+      if (!weak.length) {
+        showToast(`${lvl} 暂无薄弱或到期文法！`);
+        return;
+      }
+      settings.kind = 'grammar';
+      saveSettings();
+      primeSpeech();
+      startQuiz(weak, 'grammar');
     });
 
     $('#phrase-chart-list').addEventListener('click', (e) => {
@@ -1118,7 +1596,7 @@
     $('#btn-drill-weak-chart').addEventListener('click', () => {
       ensureAudioCtx();
       if (chartState.group === 'phrase') {
-        const weak = getWeakPhraseIds().map((id) => phraseById[id]).filter(Boolean);
+        const weak = getWeakPhraseIds().map(resolvePhraseById).filter(Boolean);
         if (weak.length === 0) {
           showToast('目前没有薄弱词句，先去练一轮吧！');
           return;
@@ -1128,6 +1606,19 @@
         saveSettings();
         primeSpeech();
         startQuiz(weak, 'phrase');
+        return;
+      }
+      if (chartState.group === 'grammar') {
+        const weak = getWeakGrammarIds().map((id) => grammarById[id]).filter(Boolean);
+        if (weak.length === 0) {
+          showToast('目前没有薄弱文法，先去练一轮吧！');
+          return;
+        }
+        settings.kind = 'grammar';
+        settings.grammarPreset = 'weak';
+        saveSettings();
+        primeSpeech();
+        startQuiz(weak, 'grammar');
         return;
       }
       const weak = getWeakKanaIds().map((id) => byId[id]).filter(Boolean);
@@ -1155,10 +1646,11 @@
     });
     $('#btn-export-backup').addEventListener('click', async () => {
       const payload = JSON.stringify({
-        v: 1,
+        v: 2,
         exportedAt: new Date().toISOString(),
         stats: kanaStats,
         daily: dailyStats,
+        rfVocab: loadJSON(STORAGE_KEYS.rfVocab, []),
       });
       const ta = $('#backup-textarea');
       ta.value = payload;
@@ -1186,16 +1678,21 @@
         if (!parsed || typeof parsed.stats !== 'object' || Array.isArray(parsed.stats)) {
           throw new Error('bad format');
         }
-        // Keep only valid kana or phrase IDs with numeric stats
         const cleaned = {};
         Object.entries(parsed.stats).forEach(([id, s]) => {
-          if ((byId[id] || phraseById[id]) && s && typeof s.attempts === 'number' && typeof s.correct === 'number') {
-            cleaned[id] = {
+          const validId = byId[id] || phraseById[id] || id.startsWith('j_') || id.startsWith('g_') || id.startsWith('rf_');
+          if (validId && s && typeof s.attempts === 'number' && typeof s.correct === 'number') {
+            const entry = {
               attempts: Math.max(0, Math.round(s.attempts)),
               correct: Math.max(0, Math.round(s.correct)),
               totalMs: Math.max(0, Number(s.totalMs) || 0),
               lastWrong: !!s.lastWrong,
             };
+            if (typeof s.reps === 'number') entry.reps = Math.max(0, Math.round(s.reps));
+            if (typeof s.interval === 'number') entry.interval = Math.max(0, Number(s.interval) || 0);
+            if (typeof s.ease === 'number') entry.ease = Math.max(1.3, Math.min(2.6, Number(s.ease) || 2.3));
+            if (typeof s.dueAt === 'number') entry.dueAt = s.dueAt;
+            cleaned[id] = entry;
           }
         });
         kanaStats = cleaned;
@@ -1209,10 +1706,15 @@
           };
           saveJSON(STORAGE_KEYS.daily, dailyStats);
         }
+        if (Array.isArray(parsed.rfVocab)) {
+          saveJSON(STORAGE_KEYS.rfVocab, parsed.rfVocab);
+          syncReadflowVocab();
+        }
         $('#backup-modal').hidden = true;
+        preloadRelevantLevels();
         renderChart();
         renderHome();
-        showToast(`已恢复 ${Object.keys(cleaned).length} 个假名记录`);
+        showToast(`已恢复 ${Object.keys(cleaned).length} 条学习记录`);
       } catch {
         showToast('备份格式无效，请检查内容');
       }
@@ -1324,14 +1826,38 @@
 
     const kind = kindOverride || settings.kind;
     const isPhrase = kind === 'phrase';
+    const isGrammar = kind === 'grammar';
+    let mode = isGrammar ? settings.grammarMode : (isPhrase ? settings.phraseMode : settings.mode);
+    let activePool = pool.slice();
+
+    if (isPhrase && mode === 'p_romaji') {
+      const hasReadingDiff = activePool.filter((p) => p.text && p.romaji && p.text !== p.romaji);
+      if (hasReadingDiff.length >= 4) {
+        activePool = hasReadingDiff;
+      } else if (hasReadingDiff.length === 0) {
+        mode = 'p_meaning';
+        showToast('所选范围均为纯假名/外来语，已自动切为「看词选义」');
+      }
+    }
+
+    if (isPhrase && mode === 'p_cloze') {
+      const withEx = activePool.filter((p) => p.exJp && p.exJp.length >= 4);
+      if (withEx.length >= 4) {
+        activePool = withEx;
+      } else {
+        mode = 'p_meaning';
+        showToast('当前范围例句不足，已自动切为「看词选义」');
+      }
+    }
+
     const isTimed = settings.length === '30s' || settings.length === '60s';
     const timeLimitSec = settings.length === '30s' ? 30 : settings.length === '60s' ? 60 : 0;
     const totalQuestions = settings.length === '20q' ? 20 : 0;
 
     session = {
       kind,
-      pool: pool.slice(),
-      mode: isPhrase ? settings.phraseMode : settings.mode,
+      pool: activePool,
+      mode,
       script: settings.script,
       isTimed,
       timeLimitMs: timeLimitSec * 1000,
@@ -1400,18 +1926,22 @@
     if (pool.length === 1) return pool[0];
 
     const candidates = pool.filter((item) => item.id !== session.lastItemId);
+    const now = Date.now();
+    const slowMs = session.kind === 'grammar' ? 4000 : session.kind === 'phrase' ? 2800 : 1800;
 
-    // Light weighted random favoring weaker / less practiced kana
+    // SRS-aware weighted random: due items get top priority, followed by weak/unseen
     const weights = candidates.map((item) => {
       const s = kanaStats[item.id];
-      if (!s || s.attempts === 0) return 1.5;
-      const acc = s.correct / s.attempts;
+      if (!s || s.attempts === 0) return 1.8;
       let w = 1.0;
-      if (acc < 0.7) w += 1.6;
-      else if (acc < 0.85) w += 0.8;
-      if (s.lastWrong) w += 1.2;
+      if (typeof s.dueAt === 'number' && s.dueAt <= now) w += 2.6;
+      const acc = s.correct / s.attempts;
+      if (acc < 0.7) w += 1.8;
+      else if (acc < 0.85) w += 0.9;
+      if (s.lastWrong) w += 1.5;
       const avgMs = s.totalMs / s.attempts;
-      if (avgMs > 1800) w += 0.6;
+      if (avgMs > slowMs) w += 0.7;
+      if (typeof s.dueAt === 'number' && s.dueAt > now + DAY_MS) w = Math.max(0.25, w * 0.4);
       return w;
     });
 
@@ -1451,7 +1981,6 @@
 
     if (settings.smart && confusableMap[target.id]) {
       const confIds = shuffle(Array.from(confusableMap[target.id]));
-      // Prefer confusables in the active pool first, then same group
       const inPool = confIds
         .map((id) => byId[id])
         .filter((e) => e && session.pool.some((p) => p.id === e.id));
@@ -1466,7 +1995,6 @@
       }
     }
 
-    // Fill remaining from pool first, then full entries
     const poolShuffled = shuffle(session.pool.slice());
     for (const c of poolShuffled) {
       if (result.length >= count) break;
@@ -1491,51 +2019,183 @@
     return result;
   }
 
-  function generatePhraseDistractors(target, count = 3) {
+  function extractKanjiChars(str) {
+    return (str || '').match(/[\u4e00-\u9faf]/g) || [];
+  }
+
+  function getScriptType(str) {
+    if (!str) return 'other';
+    if (/^[\u30a0-\u30ffー]+$/.test(str)) return 'kata';
+    if (/[\u4e00-\u9faf]/.test(str)) return 'kanji';
+    return 'hira';
+  }
+
+  function buildVocabCloze(item) {
+    const sent = item.exJp || '';
+    if (!sent) return { html: escHtml(item.text), usedCloze: false };
+    const word = item.text || '';
+    const reading = item.romaji || '';
+    const blank = '<span class="cloze-blank">　　</span>';
+
+    if (word && sent.includes(word)) {
+      return { html: escHtml(sent).replace(escHtml(word), blank), usedCloze: true };
+    }
+    if (reading && reading !== word && sent.includes(reading)) {
+      return { html: escHtml(sent).replace(escHtml(reading), blank), usedCloze: true };
+    }
+
+    // Match conjugated kanji+okurigana stem (e.g., 食べる -> 食べた / 食べている)
+    const kanjis = extractKanjiChars(word);
+    if (kanjis.length > 0) {
+      const firstK = word.indexOf(kanjis[0]);
+      const lastK = word.lastIndexOf(kanjis[kanjis.length - 1]);
+      const stem = word.slice(firstK, lastK + 1);
+      if (stem && sent.includes(stem)) {
+        const re = new RegExp(`${escRegExp(stem)}[\\u3040-\\u309f]{0,4}`);
+        const replaced = sent.replace(re, '___CLOZE___');
+        if (replaced !== sent) {
+          return { html: escHtml(replaced).replace('___CLOZE___', blank), usedCloze: true };
+        }
+      }
+    }
+
+    return { html: `${escHtml(sent)}<div class="prompt-subhint">选出对应句意「${escHtml(item.exZh || item.meaning)}」的词</div>`, usedCloze: false };
+  }
+
+  function escRegExp(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function generatePhraseDistractors(target, count = 3, mode = 'p_meaning') {
     const usedIds = new Set([target.id]);
     const usedText = new Set([target.text]);
     const usedMeaning = new Set([target.meaning]);
+    const usedReading = new Set([target.romaji]);
     const result = [];
 
     const tryAdd = (cand) => {
       if (!cand || usedIds.has(cand.id)) return false;
       if (usedText.has(cand.text) || usedMeaning.has(cand.meaning)) return false;
+      if (mode === 'p_romaji' && usedReading.has(cand.romaji)) return false;
       usedIds.add(cand.id);
       usedText.add(cand.text);
       usedMeaning.add(cand.meaning);
+      usedReading.add(cand.romaji);
       result.push(cand);
       return true;
     };
 
+    const smartCands = [];
+    if (settings.smart && target.isJlpt && jlptIndexes[target.cat]) {
+      const idxMap = jlptIndexes[target.cat];
+      // 1. Homophones (great for meaning/cloze confusion, e.g. 過程 vs 課程)
+      if (mode !== 'p_romaji' && idxMap.byReading[target.romaji]) {
+        smartCands.push(...shuffle(idxMap.byReading[target.romaji]));
+      }
+      // 2. Shared Kanji compounds (great for both kanji reading and meaning)
+      const kanjis = extractKanjiChars(target.text);
+      kanjis.forEach((k) => {
+        if (idxMap.byKanji[k]) smartCands.push(...shuffle(idxMap.byKanji[k]).slice(0, 10));
+      });
+    }
+
+    const targetType = getScriptType(target.text);
+    const sameTypePool = shuffle(session.pool.filter((p) => p.cat === target.cat && getScriptType(p.text) === targetType));
     const sameCatPool = shuffle(session.pool.filter((p) => p.cat === target.cat));
     const isJlpt = target.isJlpt;
     const sameCatAll = isJlpt ? [] : shuffle(phrases.filter((p) => p.cat === target.cat));
     const byLenAll = isJlpt ? shuffle(session.pool) : shuffle(phrases.filter((p) => Math.abs(p.text.length - target.text.length) <= 2));
 
-    for (const c of [...sameCatPool, ...sameCatAll, ...byLenAll, ...shuffle(phrases)]) {
+    for (const c of [...smartCands, ...sameTypePool, ...sameCatPool, ...sameCatAll, ...byLenAll, ...shuffle(phrases)]) {
       if (result.length >= count) break;
       tryAdd(c);
     }
     return result;
   }
 
+  function generateGrammarChoices(target, mode) {
+    if (mode === 'g_cloze') {
+      const used = new Set([target.answer]);
+      const opts = [{ id: target.id, label: target.answer, isCorrect: true, item: target }];
+      const candLabels = [...(target.distractors || [])];
+      for (const lbl of candLabels) {
+        if (opts.length >= 4) break;
+        if (lbl && !used.has(lbl)) {
+          used.add(lbl);
+          opts.push({ id: `${target.id}_d_${opts.length}`, label: lbl, isCorrect: false, item: target });
+        }
+      }
+      if (opts.length < 4) {
+        for (const g of shuffle(session.pool)) {
+          if (opts.length >= 4) break;
+          if (!used.has(g.answer)) {
+            used.add(g.answer);
+            opts.push({ id: g.id, label: g.answer, isCorrect: false, item: g });
+          }
+        }
+      }
+      const shuffled = shuffle(opts);
+      return { options: shuffled, correctIndex: shuffled.findIndex((o) => o.isCorrect) };
+    }
+
+    if (mode === 'g_conn') {
+      const used = new Set([target.connection]);
+      const opts = [{ id: target.id, label: target.connection, isCorrect: true, item: target }];
+      const sameLvl = shuffle((grammarCache[target.level] || session.pool));
+      for (const g of sameLvl) {
+        if (opts.length >= 4) break;
+        if (g.connection && !used.has(g.connection)) {
+          used.add(g.connection);
+          opts.push({ id: g.id, label: g.connection, isCorrect: false, item: g });
+        }
+      }
+      const shuffled = shuffle(opts);
+      return { options: shuffled, correctIndex: shuffled.findIndex((o) => o.isCorrect) };
+    }
+
+    // g_meaning
+    const used = new Set([target.meaning]);
+    const opts = [{ id: target.id, label: target.meaning, isCorrect: true, item: target }];
+    const sameGroup = shuffle(session.pool.filter((g) => g.group === target.group));
+    const rest = shuffle(Object.values(grammarById));
+    for (const g of [...sameGroup, ...session.pool, ...rest]) {
+      if (opts.length >= 4) break;
+      if (g.meaning && !used.has(g.meaning)) {
+        used.add(g.meaning);
+        opts.push({ id: g.id, label: g.meaning, isCorrect: false, item: g });
+      }
+    }
+    const shuffled = shuffle(opts);
+    return { options: shuffled, correctIndex: shuffled.findIndex((o) => o.isCorrect) };
+  }
+
   function nextQuestion() {
     if (!session || session.finished) return;
 
     const isPhrase = session.kind === 'phrase';
+    const isGrammar = session.kind === 'grammar';
     const item = pickNextItem();
     session.lastItemId = item.id;
-    const promptScript = isPhrase ? 'phrase' : pickScriptForItem();
-    const answerScript = !isPhrase && session.mode === 'pair'
+    const promptScript = isPhrase ? 'phrase' : isGrammar ? 'grammar' : pickScriptForItem();
+    const answerScript = !isPhrase && !isGrammar && session.mode === 'pair'
       ? (promptScript === 'hira' ? 'kata' : 'hira')
       : promptScript;
 
-    const distractors = isPhrase
-      ? generatePhraseDistractors(item, 3)
-      : generateDistractors(item, 3);
-    const options = shuffle([item, ...distractors]);
-    const correctIndex = options.findIndex((o) => o.id === item.id);
-    const isListen = isPhrase ? session.mode === 'p_listen' : session.mode === 'listen';
+    let options;
+    let correctIndex;
+    if (isGrammar) {
+      const built = generateGrammarChoices(item, session.mode);
+      options = built.options;
+      correctIndex = built.correctIndex;
+    } else {
+      const distractors = isPhrase
+        ? generatePhraseDistractors(item, 3, session.mode)
+        : generateDistractors(item, 3);
+      options = shuffle([item, ...distractors]);
+      correctIndex = options.findIndex((o) => o.id === item.id);
+    }
+
+    const isListen = isPhrase ? session.mode === 'p_listen' : (!isGrammar && session.mode === 'listen');
 
     session.current = {
       item,
@@ -1583,7 +2243,7 @@
     exBtn.textContent = '';
 
     // Reset font modifiers
-    promptChar.classList.remove('font-mincho', 'weight-reg', 'weight-bold', 'yoon', 'is-word', 'is-sentence');
+    promptChar.classList.remove('font-mincho', 'weight-reg', 'weight-bold', 'yoon', 'is-word', 'is-sentence', 'is-cloze');
     let fontBadge = '';
     if (settings.randfont && !isListen) {
       const useMincho = Math.random() < 0.5;
@@ -1618,15 +2278,45 @@
           currentSession.questionStartMs = performance.now();
         }
       });
+    } else if (isGrammar) {
+      visualWrap.hidden = false;
+      audioBtn.hidden = true;
+      miniSpeak.hidden = false;
+      if (session.mode === 'g_cloze') {
+        const blankHtml = escHtml(item.exJp).replace('（　　）', '<span class="cloze-blank">　　</span>');
+        promptChar.innerHTML = `${blankHtml}${item.exZh ? `<div class="prompt-subhint">${escHtml(item.exZh)}</div>` : ''}`;
+        promptChar.classList.add('is-cloze');
+        $('#prompt-tag').textContent = `${item.level} 文法 · ${item.group}${fontBadge}`;
+        feedback.textContent = '选出填入空白处的最合适文型';
+      } else if (session.mode === 'g_conn') {
+        promptChar.innerHTML = `${escHtml(item.pattern)}<div class="prompt-subhint">${escHtml(item.meaning)}</div>`;
+        promptChar.classList.add('is-word');
+        $('#prompt-tag').textContent = `${item.level} 接续 · ${item.group}${fontBadge}`;
+        feedback.textContent = '选出正确的文法接续形式';
+      } else {
+        promptChar.innerHTML = `${escHtml(item.pattern)}<div class="prompt-subhint">${escHtml(item.exFull)}</div>`;
+        promptChar.classList.add('is-word');
+        $('#prompt-tag').textContent = `${item.level} 语义 · ${item.group}${fontBadge}`;
+        feedback.textContent = '选出该文型的准确中文含义';
+      }
+      retriggerAnimation(visualWrap);
     } else if (isPhrase) {
       visualWrap.hidden = false;
       audioBtn.hidden = true;
       miniSpeak.hidden = false;
-      const txt = item.text;
-      promptChar.textContent = txt;
-      promptChar.classList.add(item.cat === 'sent' || txt.length >= 7 ? 'is-sentence' : 'is-word');
-      $('#prompt-tag').textContent = (PHRASE_CAT_LABELS[item.cat] || '词句') + fontBadge;
-      feedback.textContent = session.mode === 'p_meaning' ? '选出对应的中文意思' : '选出正确的读音';
+      if (session.mode === 'p_cloze') {
+        const cloze = buildVocabCloze(item);
+        promptChar.innerHTML = `${cloze.html}${cloze.usedCloze && item.exZh ? `<div class="prompt-subhint">${escHtml(item.exZh)}</div>` : ''}`;
+        promptChar.classList.add('is-cloze');
+        $('#prompt-tag').textContent = `${PHRASE_CAT_LABELS[item.cat] || '词句'} · 例句填空${fontBadge}`;
+        feedback.textContent = '结合句意选出最合适的词';
+      } else {
+        const txt = item.text;
+        promptChar.textContent = txt;
+        promptChar.classList.add(item.cat === 'sent' || txt.length >= 7 ? 'is-sentence' : 'is-word');
+        $('#prompt-tag').textContent = (PHRASE_CAT_LABELS[item.cat] || '词句') + fontBadge;
+        feedback.textContent = session.mode === 'p_meaning' ? '选出对应的中文意思' : '选出正确的读音';
+      }
       retriggerAnimation(visualWrap);
     } else if (session.mode === 'pair') {
       visualWrap.hidden = false;
@@ -1657,7 +2347,11 @@
       btn.disabled = false;
       btn.className = 'choice-btn';
 
-      if (isPhrase) {
+      if (isGrammar) {
+        btn.textContent = opt.label;
+        btn.classList.add('is-phrase');
+        if (opt.label.length >= 10) btn.classList.add('is-phrase-long');
+      } else if (isPhrase) {
         if (session.mode === 'p_romaji') {
           btn.textContent = opt.romaji;
           btn.classList.add('is-phrase');
@@ -1710,6 +2404,7 @@
     }
 
     // Record history (current round + cross-round recent history)
+    const chosenOpt = options[choiceIndex];
     const histEntry = {
       id: item.id,
       kind: session.kind,
@@ -1719,8 +2414,8 @@
       answerScript: session.current.answerScript,
       correct: isCorrect,
       ms: elapsedMs,
-      chosenId: options[choiceIndex].id,
-      chosen: options[choiceIndex],
+      chosenId: chosenOpt.id,
+      chosen: chosenOpt,
       isListen: !!session.current.isListen,
     };
     session.history.push(histEntry);
@@ -1731,18 +2426,20 @@
     saveJSON(STORAGE_KEYS.recent, recentHistory);
     updatePrevButton();
 
-    // Update persistent stats
-    const prev = kanaStats[item.id] || { attempts: 0, correct: 0, totalMs: 0, lastWrong: false };
-    prev.attempts += 1;
+    // Update persistent stats + SRS schedule
+    const slowMs = session.kind === 'grammar' ? 4000 : session.kind === 'phrase' ? 2800 : 1400;
+    const basePrev = kanaStats[item.id] || { attempts: 0, correct: 0, totalMs: 0, lastWrong: false };
+    basePrev.attempts += 1;
     if (isCorrect) {
-      prev.correct += 1;
-      prev.lastWrong = false;
+      basePrev.correct += 1;
+      basePrev.lastWrong = false;
     } else {
-      prev.lastWrong = true;
+      basePrev.lastWrong = true;
     }
-    prev.totalMs += Math.min(elapsedMs, 8000);
-    kanaStats[item.id] = prev;
+    basePrev.totalMs += Math.min(elapsedMs, 8000);
+    kanaStats[item.id] = updateSrsStat(basePrev, isCorrect, elapsedMs, slowMs);
     saveJSON(STORAGE_KEYS.stats, kanaStats);
+    updateProgressCache();
 
     dailyStats.count += 1;
     if (isCorrect) dailyStats.correct += 1;
@@ -1767,9 +2464,29 @@
     const exBtn = $('#feedback-example');
     const msText = elapsedMs >= 1000 ? `${(elapsedMs / 1000).toFixed(2)}s` : `${elapsedMs}ms`;
     const isPhrase = session.kind === 'phrase';
+    const isGrammar = session.kind === 'grammar';
     const isListen = !!session.current.isListen;
 
-    if (isPhrase) {
+    if (isGrammar) {
+      if (isCorrect) {
+        card.classList.add('state-correct');
+        feedback.className = 'feedback-text ok';
+        const speedTag = elapsedMs < 2000 ? ' ⚡' : '';
+        feedback.textContent = `${item.pattern} · ${item.meaning} · ${msText}${speedTag}`;
+        playSfx('correct');
+      } else {
+        session.canSkip = true;
+        card.classList.add('state-wrong', 'can-skip');
+        feedback.className = 'feedback-text bad';
+        feedback.textContent = `正确：${item.answer}（${item.connection}）`;
+        playSfx('wrong');
+      }
+      if (item.contrast || item.exFull) {
+        exBtn.hidden = false;
+        exBtn.dataset.word = item.exFull || item.pattern;
+        exBtn.textContent = item.contrast ? `辨析：${item.contrast}` : `例：${item.exFull}`;
+      }
+    } else if (isPhrase) {
       if (isCorrect) {
         card.classList.add('state-correct');
         feedback.className = 'feedback-text ok';
@@ -1810,7 +2527,7 @@
     }
 
     // Show clickable example word for single kana feedback
-    if (!isPhrase && kanaExamples[item.id]) {
+    if (!isPhrase && !isGrammar && kanaExamples[item.id]) {
       const ex = kanaExamples[item.id][promptScript] || kanaExamples[item.id].hira;
       if (ex && (!isCorrect || !settings.rapid)) {
         exBtn.hidden = false;
@@ -1824,7 +2541,7 @@
       $('#prompt-visual').hidden = false;
       $('#prompt-audio').hidden = true;
       const pChar = $('#prompt-char');
-      pChar.classList.remove('yoon', 'is-word', 'is-sentence');
+      pChar.classList.remove('yoon', 'is-word', 'is-sentence', 'is-cloze');
       if (isPhrase) {
         pChar.textContent = item.text;
         pChar.classList.add(item.cat === 'sent' || item.text.length >= 7 ? 'is-sentence' : 'is-word');
@@ -1858,15 +2575,14 @@
       const nextBtn = $('#btn-next-question');
       nextBtn.textContent = reachedLimit ? '查看结算' : '下一题 →';
       nextBtn.hidden = false;
-      // Show speaker button on revealed card so user can replay target sound too
       $('#btn-prompt-speak').hidden = false;
-      feedback.textContent += ' · 点各选项对比听音';
+      feedback.textContent += isGrammar ? ' · 点选项查看/听例句' : ' · 点各选项对比听音';
       return;
     }
 
     const delayMs = isCorrect
-      ? (settings.rapid ? 150 : (isPhrase ? 520 : 340))
-      : (settings.rapid ? 900 : (isPhrase ? 1280 : 1080));
+      ? (settings.rapid ? 150 : (isGrammar ? 680 : isPhrase ? 520 : 340))
+      : (settings.rapid ? 900 : (isGrammar ? 1650 : isPhrase ? 1280 : 1080));
 
     session.nextTimeout = setTimeout(() => {
       if (!session || session.finished) return;
@@ -1905,8 +2621,15 @@
 
     const feedback = $('#feedback-text');
     const isPhrase = session.kind === 'phrase';
+    const isGrammar = session.kind === 'grammar';
     const isCorrectOpt = idx === session.current.correctIndex;
     feedback.className = `feedback-text ${isCorrectOpt ? 'ok' : 'bad'}`;
+    if (isGrammar) {
+      const gItem = opt.item || session.current.item;
+      feedback.textContent = `${opt.label}：${gItem.meaning || ''}${isCorrectOpt ? ' ✓ 正确' : ''}`;
+      speakKana(gItem, null, null, true);
+      return;
+    }
     if (isPhrase) {
       feedback.textContent = `试听：${opt.text} = ${opt.romaji}（${opt.meaning}）${isCorrectOpt ? ' ✓ 正确' : ''}`;
     } else {
@@ -1925,7 +2648,6 @@
   function getMaxPrevIndex(source = 'recent', list = null) {
     const arr = list || getPrevList(source);
     if (!arr || arr.length === 0) return -1;
-    // In active quiz while the current answered question is still visible on screen, exclude it so "上一个" points to the prior item
     if (source === 'recent' && session && !session.finished && session.locked && session.history.length > 0) {
       return arr.length - 2;
     }
@@ -1935,8 +2657,9 @@
   function resolveHistoryItem(entry) {
     if (!entry) return null;
     if (entry.item) return entry.item;
-    const isPhrase = entry.kind === 'phrase';
-    return isPhrase ? (phraseById[entry.id] || jlptById[entry.id] || null) : (byId[entry.id] || null);
+    if (entry.kind === 'grammar') return grammarById[entry.id] || null;
+    if (entry.kind === 'phrase') return resolvePhraseById(entry.id);
+    return byId[entry.id] || null;
   }
 
   function updatePrevButton() {
@@ -2023,8 +2746,14 @@
       return;
     }
 
-    const isPhrase = (h.kind || (session && session.kind) || 'kana') === 'phrase';
-    const lookup = isPhrase ? (id) => phraseById[id] || jlptById[id] : (id) => byId[id];
+    const kind = h.kind || (session && session.kind) || 'kana';
+    const isPhrase = kind === 'phrase';
+    const isGrammar = kind === 'grammar';
+    const lookup = isGrammar
+      ? (id) => grammarById[id]
+      : isPhrase
+        ? resolvePhraseById
+        : (id) => byId[id];
     const item = h.item || lookup(h.id);
     if (!item) return;
 
@@ -2043,15 +2772,34 @@
     const noteEl = $('#prev-note');
     const exBox = $('#prev-examples');
 
-    $('#prev-romaji').textContent = item.romaji || '';
-
-    if (isPhrase) {
+    if (isGrammar) {
+      kanaPair.hidden = true;
+      phraseText.hidden = false;
+      phraseText.textContent = item.pattern || '';
+      phraseText.classList.add('is-sentence');
+      $('#prev-romaji').textContent = item.connection || '';
+      catTag.textContent = `${item.level} 文法 · ${item.group || ''}`;
+      catTag.hidden = false;
+      meaningEl.textContent = item.meaning || '';
+      meaningEl.hidden = false;
+      if (item.contrast) {
+        noteEl.textContent = item.contrast;
+        noteEl.hidden = false;
+      } else {
+        noteEl.hidden = true;
+      }
+      exBox.className = 'prev-examples';
+      exBox.innerHTML = item.exFull
+        ? `<button type="button" class="ex-chip ex-chip-stack" data-word="${escHtml(item.exFull)}"><span class="ex-word">${escHtml(item.exFull)}</span>${item.exZh ? `<span class="ex-meta">${escHtml(item.exZh)}</span>` : ''}</button>`
+        : '';
+    } else if (isPhrase) {
+      $('#prev-romaji').textContent = item.romaji || '';
       kanaPair.hidden = true;
       phraseText.hidden = false;
       phraseText.textContent = item.text || '';
       phraseText.classList.toggle('is-sentence', item.cat === 'sent' || (item.text && item.text.length >= 7));
 
-      const modeTag = h.mode === 'p_meaning' ? '看词选义' : h.mode === 'p_listen' ? '听音选词' : (h.isListen ? '听音' : '');
+      const modeTag = h.mode === 'p_meaning' ? '看词选义' : h.mode === 'p_listen' ? '听音选词' : h.mode === 'p_cloze' ? '例句填空' : (h.isListen ? '听音' : '');
       const catLabel = (PHRASE_CAT_LABELS[item.cat] || '词句') + (modeTag ? ` · ${modeTag}` : '');
       catTag.textContent = catLabel;
       catTag.hidden = false;
@@ -2078,6 +2826,7 @@
         exBox.innerHTML = '';
       }
     } else {
+      $('#prev-romaji').textContent = item.romaji || '';
       kanaPair.hidden = false;
       phraseText.hidden = true;
       $('#prev-hira').textContent = item.hira;
@@ -2126,7 +2875,9 @@
       resBadge.className = 'prev-result-badge bad';
       let chosenLabel = '';
       if (chosen) {
-        if (isPhrase) {
+        if (isGrammar) {
+          chosenLabel = chosen.label || chosen.pattern || '';
+        } else if (isPhrase) {
           chosenLabel = chosen.text;
         } else {
           const scriptKey = h.answerScript || h.promptScript || 'hira';
@@ -2174,6 +2925,7 @@
     $('#sum-reflex').textContent = `${reflexPct}% (${reflexCount}题)`;
 
     const isPhrase = session.kind === 'phrase';
+    const isGrammar = session.kind === 'grammar';
     const modeLabel = {
       visual: '看字选音',
       listen: '听音选字',
@@ -2181,10 +2933,18 @@
       p_romaji: '看词选音',
       p_meaning: '看词选义',
       p_listen: '听音选词',
-    }[session.mode];
+      p_cloze: '例句填空',
+      g_cloze: '语境填空',
+      g_conn: '接续判断',
+      g_meaning: '语义辨析',
+    }[session.mode] || '速练';
     const lenLabel = { '30s': '30秒冲刺', '60s': '60秒冲刺', '20q': '20题挑战', endless: '无尽练习' }[settings.length];
     $('#summary-subtitle').textContent = `${modeLabel} · ${lenLabel}`;
-    $('#sum-review-title').textContent = isPhrase ? '待巩固词句（错题 / 偏慢）' : '待巩固假名（错题 / 偏慢）';
+    $('#sum-review-title').textContent = isGrammar
+      ? '待巩固文法（错题 / 偏慢）'
+      : isPhrase
+        ? '待巩固词句（错题 / 偏慢）'
+        : '待巩固假名（错题 / 偏慢）';
 
     let grade = '继续加油，肌肉记忆形成中！';
     if (acc >= 95 && avgMs < 850) grade = '神速反应！已达反射级 🔥';
@@ -2193,7 +2953,6 @@
     else if (acc >= 60) grade = '稳步进步，重点巩固下面的错题';
     $('#sum-grade').textContent = grade;
 
-    // Build review list (wrong first, then slowest > 1400ms)
     const map = {};
     hist.forEach((h) => {
       if (!map[h.id]) {
@@ -2205,7 +2964,7 @@
       map[h.id].count += 1;
     });
 
-    const slowThreshold = isPhrase ? 2600 : 1500;
+    const slowThreshold = isGrammar ? 4000 : isPhrase ? 2600 : 1500;
     const reviewItems = Object.values(map)
       .filter((r) => r.misses > 0 || r.maxMs >= slowThreshold)
       .sort((a, b) => (b.misses - a.misses) || (b.maxMs - a.maxMs))
@@ -2219,11 +2978,16 @@
     const retryWeakBtn = $('#btn-retry-weak');
 
     if (reviewItems.length === 0) {
-      listEl.innerHTML = `<div class="review-empty">✨ 全对且反应飞快，没有需要巩固的${isPhrase ? '词句' : '假名'}！</div>`;
+      const noun = isGrammar ? '文法' : isPhrase ? '词句' : '假名';
+      listEl.innerHTML = `<div class="review-empty">✨ 全对且反应飞快，没有需要巩固的${noun}！</div>`;
       retryWeakBtn.hidden = true;
     } else {
       retryWeakBtn.hidden = false;
-      const lookup = isPhrase ? (id) => phraseById[id] || jlptById[id] : (id) => byId[id];
+      const lookup = isGrammar
+        ? (id) => grammarById[id]
+        : isPhrase
+          ? resolvePhraseById
+          : (id) => byId[id];
       listEl.innerHTML = reviewItems
         .map((r) => {
           const k = lookup(r.id);
@@ -2233,15 +2997,29 @@
             r.misses > 0
               ? `<span class="review-badge miss">错 ${r.misses} 次</span>`
               : `<span class="review-badge slow">${fmtMs(avgK)}</span>`;
+          if (isGrammar) {
+            return `
+              <div class="review-item">
+                <div class="review-meta">
+                  <span class="review-romaji" style="font-family:var(--font-jp)">${escHtml(k.pattern)}</span>
+                  <span class="review-pair">${escHtml(k.connection)} · ${escHtml(k.meaning)}</span>
+                </div>
+                ${badge}
+                <button type="button" class="review-speak-btn" data-speak="${escHtml(k.id)}" aria-label="朗读例句">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                </button>
+              </div>
+            `;
+          }
           if (isPhrase) {
             return `
               <div class="review-item">
                 <div class="review-meta">
-                  <span class="review-romaji" style="font-family:var(--font-jp)">${k.text}</span>
-                  <span class="review-pair">${k.romaji} · ${k.meaning}</span>
+                  <span class="review-romaji" style="font-family:var(--font-jp)">${escHtml(k.text)}</span>
+                  <span class="review-pair">${escHtml(k.romaji)} · ${escHtml(k.meaning)}</span>
                 </div>
                 ${badge}
-                <button type="button" class="review-speak-btn" data-speak="${k.id}" aria-label="朗读 ${k.text}">
+                <button type="button" class="review-speak-btn" data-speak="${escHtml(k.id)}" aria-label="朗读 ${escHtml(k.text)}">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
                 </button>
               </div>
@@ -2266,7 +3044,11 @@
       listEl.querySelectorAll('[data-speak]').forEach((btn) => {
         btn.addEventListener('click', () => {
           ensureAudioCtx();
-          const item = isPhrase ? (phraseById[btn.dataset.speak] || jlptById[btn.dataset.speak]) : byId[btn.dataset.speak];
+          const item = isGrammar
+            ? grammarById[btn.dataset.speak]
+            : isPhrase
+              ? resolvePhraseById(btn.dataset.speak)
+              : byId[btn.dataset.speak];
           speakKana(item, null, null, true);
         });
       });
@@ -2275,9 +3057,25 @@
     switchView('summary');
   }
 
-  // ===== JLPT Lazy Loader & Browser =====
+  // ===== JLPT & Grammar Lazy Loaders & Browsers =====
+  function buildJlptIndexes(lvl, items) {
+    const byReading = {};
+    const byKanji = {};
+    items.forEach((obj) => {
+      if (obj.romaji) {
+        if (!byReading[obj.romaji]) byReading[obj.romaji] = [];
+        byReading[obj.romaji].push(obj);
+      }
+      extractKanjiChars(obj.text).forEach((k) => {
+        if (!byKanji[k]) byKanji[k] = [];
+        byKanji[k].push(obj);
+      });
+    });
+    jlptIndexes[lvl] = { byReading, byKanji };
+  }
+
   function normalizeJlpt(lvl, rowsArr) {
-    return (rowsArr || []).map((r, i) => {
+    const list = (rowsArr || []).map((r, i) => {
       const id = `j_${lvl}_${i}`;
       const obj = {
         id,
@@ -2293,6 +3091,8 @@
       jlptById[id] = obj;
       return obj;
     });
+    buildJlptIndexes(lvl, list);
+    return list;
   }
 
   async function loadJlptLevel(lvl) {
@@ -2312,6 +3112,29 @@
     }
   }
 
+  async function loadGrammarLevel(lvl) {
+    if (grammarCache[lvl]) return grammarCache[lvl];
+    try {
+      const res = await fetch(`./jlpt/grammar_${lvl.toLowerCase()}.json`);
+      if (!res.ok) throw new Error('fetch failed');
+      const data = await res.json();
+      const list = (data || []).map((item) => {
+        const obj = {
+          ...item,
+          isGrammar: true,
+          text: item.pattern,
+          romaji: item.connection,
+        };
+        grammarById[obj.id] = obj;
+        return obj;
+      });
+      grammarCache[lvl] = list;
+      return list;
+    } catch {
+      return [];
+    }
+  }
+
   function escHtml(s) {
     return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
@@ -2319,6 +3142,7 @@
   async function renderJlptList() {
     const listEl = $('#jlpt-chart-list');
     const moreBtn = $('#btn-jlpt-more');
+    const summaryEl = $('#jlpt-mastery-summary');
     const lvl = chartState.jlptLevel;
     if (!jlptCache[lvl]) {
       listEl.innerHTML = `<div class="jlpt-status">正在加载 ${lvl} 例句...</div>`;
@@ -2327,18 +3151,38 @@
     }
     if (chartState.group !== 'jlpt' || chartState.jlptLevel !== lvl) return;
     const all = jlptCache[lvl] || [];
+
+    let practicedCount = 0;
+    let masteredCount = 0;
+    let weakCount = 0;
+    all.forEach((x) => {
+      const m = getMasteryLevel(x.id);
+      if (m !== 'none') practicedCount += 1;
+      if (m === 'good') masteredCount += 1;
+      if (m === 'weak') weakCount += 1;
+    });
+    if (summaryEl) {
+      summaryEl.textContent = `${lvl}：共 ${all.length} · 已练 ${practicedCount} · 熟练 ${masteredCount}${weakCount ? ` · 薄弱 ${weakCount}` : ''}`;
+    }
+
     const q = chartState.jlptQuery;
-    const filtered = q
-      ? all.filter((x) =>
-          x.text.toLowerCase().includes(q) ||
-          x.romaji.toLowerCase().includes(q) ||
-          x.meaning.toLowerCase().includes(q) ||
-          x.exJp.toLowerCase().includes(q) ||
-          x.exZh.toLowerCase().includes(q)
-        )
-      : all;
+    const f = chartState.jlptFilter || 'all';
+    const filtered = all.filter((x) => {
+      if (f === 'unseen' && getMasteryLevel(x.id) !== 'none') return false;
+      if (f === 'weak' && getMasteryLevel(x.id) !== 'weak') return false;
+      if (f === 'good' && getMasteryLevel(x.id) !== 'good') return false;
+      if (!q) return true;
+      return (
+        x.text.toLowerCase().includes(q) ||
+        x.romaji.toLowerCase().includes(q) ||
+        x.meaning.toLowerCase().includes(q) ||
+        x.exJp.toLowerCase().includes(q) ||
+        x.exZh.toLowerCase().includes(q)
+      );
+    });
+
     if (!filtered.length) {
-      listEl.innerHTML = `<div class="jlpt-status">没有匹配「${escHtml(q)}」的词条</div>`;
+      listEl.innerHTML = `<div class="jlpt-status">${q ? `没有匹配「${escHtml(q)}」的词条` : '当前筛选下暂无词条'}</div>`;
       moreBtn.hidden = true;
       return;
     }
@@ -2346,9 +3190,10 @@
     chartState.navKind = 'jlpt';
     chartState.visibleIds = slice.map((x) => x.id);
     listEl.innerHTML = slice
-      .map(
-        (x) => `
-        <div class="jlpt-card ${chartState.selectedId === x.id ? 'selected' : ''}" data-id="${escHtml(x.id)}">
+      .map((x) => {
+        const mLvl = getMasteryLevel(x.id);
+        return `
+        <div class="jlpt-card lvl-${mLvl} ${chartState.selectedId === x.id ? 'selected' : ''}" data-id="${escHtml(x.id)}">
           <div class="jlpt-card-head" data-speak="${escHtml(x.romaji)}">
             <div class="jlpt-word-wrap">
               <span class="jlpt-word">${escHtml(x.text)}</span>
@@ -2360,8 +3205,67 @@
             <span class="jlpt-ex-jp">${escHtml(x.exJp)}</span>
             <span class="jlpt-ex-zh">${escHtml(x.exZh)}</span>
           </div>
-        </div>`
-      )
+        </div>`;
+      })
+      .join('');
+    const remain = filtered.length - slice.length;
+    if (remain > 0) {
+      moreBtn.hidden = false;
+      moreBtn.textContent = `加载更多（剩余 ${remain} 条）`;
+    } else {
+      moreBtn.hidden = true;
+    }
+  }
+
+  async function renderGrammarList() {
+    const listEl = $('#grammar-chart-list');
+    const moreBtn = $('#btn-jlpt-more');
+    const lvl = chartState.grammarLevel;
+    if (!grammarCache[lvl]) {
+      listEl.innerHTML = `<div class="jlpt-status">正在加载 ${lvl} 文法...</div>`;
+      moreBtn.hidden = true;
+      await loadGrammarLevel(lvl);
+    }
+    if (chartState.group !== 'grammar' || chartState.grammarLevel !== lvl) return;
+    const all = grammarCache[lvl] || [];
+    const q = chartState.grammarQuery;
+    const filtered = q
+      ? all.filter((x) =>
+          x.pattern.toLowerCase().includes(q) ||
+          x.meaning.toLowerCase().includes(q) ||
+          x.connection.toLowerCase().includes(q) ||
+          (x.contrast || '').toLowerCase().includes(q) ||
+          (x.exFull || '').toLowerCase().includes(q) ||
+          (x.exZh || '').toLowerCase().includes(q)
+        )
+      : all;
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="jlpt-status">没有匹配「${escHtml(q)}」的文法</div>`;
+      moreBtn.hidden = true;
+      return;
+    }
+    const slice = filtered.slice(0, chartState.grammarLimit);
+    chartState.navKind = 'grammar';
+    chartState.visibleIds = slice.map((x) => x.id);
+    listEl.innerHTML = slice
+      .map((x) => {
+        const mLvl = getMasteryLevel(x.id);
+        return `
+        <div class="jlpt-card lvl-${mLvl} ${chartState.selectedId === x.id ? 'selected' : ''}" data-id="${escHtml(x.id)}">
+          <div class="jlpt-card-head" data-speak="${escHtml(x.exFull || x.pattern)}">
+            <div class="jlpt-word-wrap">
+              <span class="jlpt-word">${escHtml(x.pattern)}</span>
+              <span class="grammar-conn-badge">${escHtml(x.group)}</span>
+            </div>
+            <span class="jlpt-gloss">${escHtml(x.meaning)}</span>
+          </div>
+          <div class="grammar-contrast-line">接续：${escHtml(x.connection)}${x.contrast ? ` · ${escHtml(x.contrast)}` : ''}</div>
+          <div class="jlpt-ex" data-speak="${escHtml(x.exFull)}">
+            <span class="jlpt-ex-jp">${escHtml(x.exFull)}</span>
+            <span class="jlpt-ex-zh">${escHtml(x.exZh)}</span>
+          </div>
+        </div>`;
+      })
       .join('');
     const remain = filtered.length - slice.length;
     if (remain > 0) {
@@ -2377,21 +3281,32 @@
     const grid = $('#kana-chart-grid');
     const phraseList = $('#phrase-chart-list');
     const jlptList = $('#jlpt-chart-list');
+    const grammarList = $('#grammar-chart-list');
     const isPhraseTab = chartState.group === 'phrase';
     const isJlptTab = chartState.group === 'jlpt';
+    const isGrammarTab = chartState.group === 'grammar';
 
-    $('#chart-script-seg').hidden = isPhraseTab || isJlptTab;
+    $('#chart-script-seg').hidden = isPhraseTab || isJlptTab || isGrammarTab;
     $('#phrase-cat-seg').hidden = !isPhraseTab;
     $('#jlpt-lvl-seg').hidden = !isJlptTab;
+    $('#grammar-lvl-seg').hidden = !isGrammarTab;
     $('#chart-mastery-bar').hidden = isJlptTab;
     $('#jlpt-toolbar').hidden = !isJlptTab;
-    grid.hidden = isPhraseTab || isJlptTab;
+    $('#jlpt-mastery-strip').hidden = !isJlptTab;
+    $('#grammar-toolbar').hidden = !isGrammarTab;
+    grid.hidden = isPhraseTab || isJlptTab || isGrammarTab;
     phraseList.hidden = !isPhraseTab;
     jlptList.hidden = !isJlptTab;
-    if (!isJlptTab) $('#btn-jlpt-more').hidden = true;
+    grammarList.hidden = !isGrammarTab;
+    if (!isJlptTab && !isGrammarTab) $('#btn-jlpt-more').hidden = true;
 
     if (isJlptTab) {
       renderJlptList();
+      return;
+    }
+
+    if (isGrammarTab) {
+      renderGrammarList();
       return;
     }
 
@@ -2474,6 +3389,7 @@
     if (!id) return null;
     if (kind === 'phrase') return phraseById[id] || null;
     if (kind === 'jlpt') return jlptById[id] || null;
+    if (kind === 'grammar') return grammarById[id] || null;
     return byId[id] || null;
   }
 
@@ -2485,6 +3401,9 @@
       card.classList.toggle('selected', card.dataset.id === chartState.selectedId);
     });
     $$('#jlpt-chart-list .jlpt-card').forEach((card) => {
+      card.classList.toggle('selected', card.dataset.id === chartState.selectedId);
+    });
+    $$('#grammar-chart-list .jlpt-card').forEach((card) => {
       card.classList.toggle('selected', card.dataset.id === chartState.selectedId);
     });
   }
@@ -2507,7 +3426,9 @@
       ? `#kana-chart-grid .chart-cell[data-id="${nextId}"]`
       : chartState.navKind === 'phrase'
         ? `#phrase-chart-list .phrase-row-card[data-id="${nextId}"]`
-        : `#jlpt-chart-list .jlpt-card[data-id="${nextId}"]`;
+        : chartState.navKind === 'grammar'
+          ? `#grammar-chart-list .jlpt-card[data-id="${nextId}"]`
+          : `#jlpt-chart-list .jlpt-card[data-id="${nextId}"]`;
     const el = $(selector);
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
@@ -2523,7 +3444,25 @@
     const exBox = $('#detail-examples');
     const s = kanaStats[item.id];
 
-    if (kind === 'phrase' || kind === 'jlpt') {
+    if (kind === 'grammar') {
+      kanaPair.hidden = true;
+      phraseHead.hidden = false;
+      phraseHead.textContent = item.pattern || '';
+      $('#detail-romaji').textContent = item.connection || '';
+      $('#detail-note').textContent = `${item.level} · ${item.group || ''}`;
+      meaningEl.textContent = item.meaning || '';
+      meaningEl.hidden = false;
+      if (!s || s.attempts === 0) {
+        $('#detail-stats').textContent = item.contrast || '点击例句或发音按钮朗读';
+      } else {
+        const acc = Math.round((s.correct / s.attempts) * 100);
+        const avg = Math.round(s.totalMs / s.attempts);
+        $('#detail-stats').textContent = `已练 ${s.attempts} 次 · 准确率 ${acc}% · 平均 ${fmtMs(avg)}`;
+      }
+      exBox.innerHTML = item.exFull
+        ? `<button type="button" class="ex-chip" style="grid-column:span 2" data-word="${escHtml(item.exFull)}"><span class="ex-word">${escHtml(item.exFull)}</span>${item.exZh ? `<span class="ex-meta">${escHtml(item.exZh)}</span>` : ''}</button>`
+        : '';
+    } else if (kind === 'phrase' || kind === 'jlpt') {
       kanaPair.hidden = true;
       phraseHead.hidden = false;
       phraseHead.textContent = item.text || '';
